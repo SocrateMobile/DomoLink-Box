@@ -1,0 +1,108 @@
+"""Unit tests for FreeboxDriver."""
+from __future__ import annotations
+
+import asyncio
+
+from custom_components.domolink_box.drivers.freebox import FreeboxDriver, compute_freebox_hmac
+from tests.conftest import FakeClientSession, FakeHttpResponse
+
+
+def test_freebox_hmac_and_snapshot_and_relogin() -> None:
+    """Verify HMAC-SHA1 login, automatic relogin on auth_required, and BoxSnapshot parsing."""
+    expired_once = {"triggered": False}
+
+    def handler(method: str, url: str, kwargs: dict) -> FakeHttpResponse:
+        if url.endswith("/login/"):
+            return FakeHttpResponse(200, {"success": True, "result": {"challenge": "ch_123"}})
+        if url.endswith("/login/session/"):
+            sent_pwd = (kwargs.get("json") or {}).get("password")
+            assert sent_pwd == compute_freebox_hmac("tok_secret", "ch_123")
+            return FakeHttpResponse(200, {"success": True, "result": {"session_token": "sess_abc"}})
+        if url.endswith("/connection/"):
+            if not expired_once["triggered"]:
+                expired_once["triggered"] = True
+                return FakeHttpResponse(200, {"success": False, "error_code": "auth_required", "msg": "Expired"})
+            return FakeHttpResponse(
+                200,
+                {
+                    "success": True,
+                    "result": {
+                        "state": "up",
+                        "media": "ftth",
+                        "ipv4": "82.64.10.20",
+                        "rate_down": 1250000,  # 10,000 kbps
+                        "rate_up": 250000,     # 2,000 kbps
+                        "bandwidth_down": 8000000000,
+                    },
+                },
+            )
+        if url.endswith("/system/"):
+            return FakeHttpResponse(
+                200,
+                {
+                    "success": True,
+                    "result": {
+                        "model_info": {"pretty_name": "Freebox Ultra"},
+                        "firmware_version": "4.8.15",
+                        "serial": "FBX_SN_01",
+                        "uptime_val": 7200,
+                        "sensors": [{"id": "temp_cpu", "value": 51.4}],
+                    },
+                },
+            )
+        if url.endswith("/wifi/config/"):
+            if method == "PUT":
+                return FakeHttpResponse(200, {"success": True, "result": kwargs.get("json")})
+            return FakeHttpResponse(200, {"success": True, "result": {"enabled": True}})
+        if url.endswith("/wifi/bss/"):
+            return FakeHttpResponse(
+                200,
+                {"success": True, "result": [{"config": {"enabled": True, "ssid": "Freebox-Maison"}}]},
+            )
+        if url.endswith("/wifi/custom_key/"):
+            return FakeHttpResponse(
+                200,
+                {"success": True, "result": [{"id": 7, "params": {"key": "GuestPass123"}}]},
+            )
+        if url.endswith("/lan/browser/pub/"):
+            return FakeHttpResponse(
+                200,
+                {
+                    "success": True,
+                    "result": [
+                        {
+                            "primary_name": "MacBook-JF",
+                            "active": True,
+                            "l2ident": {"id": "aa:bb:cc:dd:ee:01"},
+                            "l3connectivities": [{"af": "ipv4", "addr": "192.168.1.42", "reachable": True}],
+                            "access_point": {"connectivity_type": "wifi", "wifi_information": {"signal": -54}},
+                        }
+                    ],
+                },
+            )
+        if url.endswith("/call/log/"):
+            return FakeHttpResponse(
+                200,
+                {"success": True, "result": [{"type": "missed", "number": "0601020304", "datetime": 1700000000, "duration": 0}]},
+            )
+        if url.endswith("/system/reboot/"):
+            return FakeHttpResponse(200, {"success": True, "result": {}})
+        return FakeHttpResponse(404, {"success": False})
+
+    sess = FakeClientSession(handler)
+    drv = FreeboxDriver(sess, host="mafreebox.freebox.fr", app_token="tok_secret")  # type: ignore[arg-type]
+
+    snap = asyncio.run(drv.async_fetch_snapshot())
+    assert snap.device.model_name == "Freebox Ultra"
+    assert snap.device.cpu_temp_c == 51.4
+    assert snap.wan.connected is True
+    assert snap.wan.rate_down_kbps == 10000.0
+    assert snap.wan.rate_up_kbps == 2000.0
+    assert snap.wifi.enabled is True
+    assert snap.wifi.guest_enabled is True
+    assert snap.wifi.guest_key == "GuestPass123"
+    assert snap.active_hosts_count == 1
+    assert snap.missed_calls_count == 1
+
+    asyncio.run(drv.async_set_wifi(False))
+    asyncio.run(drv.async_reboot())

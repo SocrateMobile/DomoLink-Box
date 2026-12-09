@@ -1,0 +1,104 @@
+"""Binary sensor platform for DomoLink Box (WAN & Wi-Fi status, zero PII)."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from homeassistant.components.binary_sensor import (
+    BinarySensorDeviceClass,
+    BinarySensorEntity,
+    BinarySensorEntityDescription,
+)
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
+from .const import DOMAIN
+from .coordinator import DomoLinkBoxCoordinator
+from .models import BoxSnapshot
+
+
+@dataclass(frozen=True, kw_only=True)
+class DomoLinkBoxBinarySensorDescription(BinarySensorEntityDescription):
+    """Describe a DomoLink Box binary sensor."""
+
+    is_on_fn: Callable[[BoxSnapshot], bool]
+    exists_fn: Callable[[BoxSnapshot], bool] = lambda _: True
+    attrs_fn: Callable[[BoxSnapshot], dict[str, Any]] | None = None
+
+
+BINARY_DESCRIPTIONS: tuple[DomoLinkBoxBinarySensorDescription, ...] = (
+    DomoLinkBoxBinarySensorDescription(
+        key="wan_connected",
+        name="Connexion Internet",
+        device_class=BinarySensorDeviceClass.CONNECTIVITY,
+        icon="mdi:wan",
+        is_on_fn=lambda s: s.wan.connected,
+        attrs_fn=lambda s: {
+            "link_type": s.wan.link_type,
+            "operator": s.device.operator,
+            "model": s.device.model_name,
+        },
+    ),
+    DomoLinkBoxBinarySensorDescription(
+        key="wifi_active",
+        name="État Wi-Fi",
+        device_class=BinarySensorDeviceClass.RUNNING,
+        icon="mdi:wifi",
+        is_on_fn=lambda s: s.wifi.enabled,
+        attrs_fn=lambda s: {
+            "bands_active": list(s.wifi.bands_active),
+        },
+    ),
+)
+
+
+class DomoLinkBoxBinarySensor(
+    CoordinatorEntity[DomoLinkBoxCoordinator], BinarySensorEntity
+):
+    """Representation of a DomoLink Box binary sensor."""
+
+    _attr_has_entity_name = True
+    entity_description: DomoLinkBoxBinarySensorDescription
+
+    def __init__(
+        self,
+        coordinator: DomoLinkBoxCoordinator,
+        description: DomoLinkBoxBinarySensorDescription,
+    ) -> None:
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._attr_unique_id = f"{coordinator.unique_box_id}_{description.key}"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def is_on(self) -> bool | None:
+        snap = self.coordinator.data
+        if snap is None:
+            return None
+        return self.entity_description.is_on_fn(snap)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        snap = self.coordinator.data
+        if snap is None or self.entity_description.attrs_fn is None:
+            return None
+        return self.entity_description.attrs_fn(snap)
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up DomoLink Box binary sensors."""
+    coord: DomoLinkBoxCoordinator = hass.data[DOMAIN][entry.entry_id]
+    snap = coord.data
+    entities = [
+        DomoLinkBoxBinarySensor(coord, desc)
+        for desc in BINARY_DESCRIPTIONS
+        if snap is not None and desc.exists_fn(snap)
+    ]
+    async_add_entities(entities)

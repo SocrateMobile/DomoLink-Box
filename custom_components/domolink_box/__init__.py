@@ -1,0 +1,318 @@
+"""DomoLink Box integration setup, panel registration, and WebSocket API."""
+from __future__ import annotations
+
+import logging
+import os
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+from .const import (
+    CARD_FILE_NAME,
+    DOMAIN,
+    FRONTEND_URL_PATH,
+    PANEL_FILE_NAME,
+    PANEL_ICON,
+    PANEL_NAME,
+    PANEL_TITLE,
+    PANEL_URL_PATH,
+    PLATFORMS,
+    SERVICE_REBOOT,
+    SERVICE_REFRESH,
+    SERVICE_SET_GUEST_WIFI,
+    VERSION,
+    WS_GET_CARD_DATA,
+    WS_GET_SNAPSHOT,
+    WS_REBOOT,
+    WS_REFRESH_NOW,
+    WS_SET_LED,
+    WS_SET_WIFI,
+)
+from .coordinator import DomoLinkBoxCoordinator
+from .drivers import BoxDriverError, create_box_driver
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _iter_coordinators(
+    hass: HomeAssistant, target_entry_id: str | None = None
+) -> list[tuple[str, DomoLinkBoxCoordinator]]:
+    """Return active DomoLinkBoxCoordinator instances."""
+    items: list[tuple[str, DomoLinkBoxCoordinator]] = []
+    for eid, val in hass.data.get(DOMAIN, {}).items():
+        if isinstance(val, DomoLinkBoxCoordinator):
+            if target_entry_id and eid != target_entry_id:
+                continue
+            items.append((eid, val))
+    return items
+
+
+async def _async_register_frontend(hass: HomeAssistant) -> None:
+    """Register static frontend assets, admin-only sidebar panel, and Lovelace card."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    if domain_data.get("static_registered") and domain_data.get("panel_registered"):
+        return
+
+    frontend_dir = os.path.join(os.path.dirname(__file__), "frontend")
+    if not await hass.async_add_executor_job(os.path.isdir, frontend_dir):
+        return
+
+    try:
+        from homeassistant.components import frontend
+        from homeassistant.components.http import StaticPathConfig
+    except ImportError:
+        return
+
+    try:
+        if not domain_data.get("static_registered"):
+            if hasattr(hass.http, "async_register_static_paths"):
+                await hass.http.async_register_static_paths(
+                    [StaticPathConfig(FRONTEND_URL_PATH, frontend_dir, cache_headers=False)]
+                )
+            if hasattr(frontend, "add_extra_js_url"):
+                frontend.add_extra_js_url(
+                    hass, f"{FRONTEND_URL_PATH}/{CARD_FILE_NAME}?v={VERSION}"
+                )
+            domain_data["static_registered"] = True
+
+        if not domain_data.get("panel_registered"):
+            frontend.async_register_built_in_panel(
+                hass,
+                component_name="custom",
+                sidebar_title=PANEL_TITLE,
+                sidebar_icon=PANEL_ICON,
+                frontend_url_path=PANEL_URL_PATH,
+                config={
+                    "_panel_custom": {
+                        "name": PANEL_NAME,
+                        "module_url": f"{FRONTEND_URL_PATH}/{PANEL_FILE_NAME}?v={VERSION}",
+                    }
+                },
+                require_admin=True,
+                update=True,
+            )
+            domain_data["panel_registered"] = True
+    except Exception as err:
+        _LOGGER.debug("DomoLink Box frontend registration notice: %s", err)
+
+
+def _register_websocket_commands(hass: HomeAssistant) -> None:
+    """Register admin-gated WebSocket commands and non-sensitive card data command."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    if domain_data.get("ws_registered"):
+        return
+
+    try:
+        from homeassistant.components import websocket_api
+    except ImportError:
+        return
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_GET_SNAPSHOT,
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_get_snapshot(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        boxes = []
+        for eid, coord in _iter_coordinators(hass, msg.get("entry_id")):
+            if coord.data is not None:
+                boxes.append({"entry_id": eid, **coord.data.to_admin_dict()})
+        connection.send_result(msg["id"], {"version": VERSION, "boxes": boxes})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_GET_CARD_DATA,
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.async_response
+    async def ws_get_card_data(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        boxes = []
+        for eid, coord in _iter_coordinators(hass, msg.get("entry_id")):
+            if coord.data is not None:
+                boxes.append({"entry_id": eid, **coord.data.to_card_dict()})
+        connection.send_result(msg["id"], {"version": VERSION, "boxes": boxes})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SET_WIFI,
+            vol.Optional("entry_id"): str,
+            vol.Required("enabled"): bool,
+            vol.Optional("guest", default=False): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_wifi(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            for _, coord in coords:
+                await coord.driver.async_set_wifi(
+                    enabled=bool(msg["enabled"]), guest=bool(msg.get("guest", False))
+                )
+                await coord.async_request_refresh()
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SET_LED,
+            vol.Optional("entry_id"): str,
+            vol.Required("enabled"): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_led(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            for _, coord in coords:
+                await coord.driver.async_set_led(enabled=bool(msg["enabled"]))
+                await coord.async_request_refresh()
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_REBOOT,
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_reboot(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            for _, coord in coords:
+                await coord.driver.async_reboot()
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"rebooting": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_REFRESH_NOW,
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_refresh_now(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        refreshed = 0
+        for _, coord in _iter_coordinators(hass, msg.get("entry_id")):
+            await coord.async_request_refresh()
+            refreshed += 1
+        connection.send_result(msg["id"], {"refreshed": refreshed})
+
+    websocket_api.async_register_command(hass, ws_get_snapshot)
+    websocket_api.async_register_command(hass, ws_get_card_data)
+    websocket_api.async_register_command(hass, ws_set_wifi)
+    websocket_api.async_register_command(hass, ws_set_led)
+    websocket_api.async_register_command(hass, ws_reboot)
+    websocket_api.async_register_command(hass, ws_refresh_now)
+    domain_data["ws_registered"] = True
+
+
+def _register_services(hass: HomeAssistant) -> None:
+    """Register domain services once."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    if domain_data.get("services_registered"):
+        return
+
+    async def handle_reboot(call: ServiceCall) -> None:
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.driver.async_reboot()
+
+    async def handle_refresh(call: ServiceCall) -> None:
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.async_request_refresh()
+
+    async def handle_guest_wifi(call: ServiceCall) -> None:
+        enabled = bool(call.data.get("enabled", True))
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.driver.async_set_wifi(enabled=enabled, guest=True)
+            await coord.async_request_refresh()
+
+    hass.services.async_register(DOMAIN, SERVICE_REBOOT, handle_reboot)
+    hass.services.async_register(DOMAIN, SERVICE_REFRESH, handle_refresh)
+    hass.services.async_register(DOMAIN, SERVICE_SET_GUEST_WIFI, handle_guest_wifi)
+    domain_data["services_registered"] = True
+
+
+async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload ConfigEntry when options (polling interval / tracked MACs) change."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Set up DomoLink Box from a ConfigEntry."""
+    hass.data.setdefault(DOMAIN, {})
+    session = async_get_clientsession(hass, verify_ssl=False)
+    driver = create_box_driver(session, entry.data)
+
+    coordinator = DomoLinkBoxCoordinator(hass, entry, driver)
+    await coordinator.async_config_entry_first_refresh()
+
+    hass.data[DOMAIN][entry.entry_id] = coordinator
+    await _async_register_frontend(hass)
+    _register_websocket_commands(hass)
+    _register_services(hass)
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Unload a DomoLink Box ConfigEntry."""
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unload_ok:
+        coord = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+        if isinstance(coord, DomoLinkBoxCoordinator):
+            await coord.driver.async_close()
+    return unload_ok

@@ -1,0 +1,57 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "DomoLink Box — Automatic Detection",
+        "description": "Select the ISP router detected on your local network or choose manual configuration.",
+        "data": {
+          "box_choice": "Detected router"
+        }
+      },
+      "manual": {
+        "title": "DomoLink Box — Manual Configuration",
+        "description": "Choose your ISP operator and enter the local IP address of your router (leave blank for the default address).",
+        "data": {
+          "operator": "ISP Operator",
+          "host": "Host or IP address",
+          "port": "HTTP/HTTPS port",
+          "use_https": "Use HTTPS"
+        }
+      },
+      "freebox_link": {
+        "title": "Freebox Pairing ({host})",
+        "description": "An authorization prompt is now displayed on your Freebox screen. Press **YES** on the Freebox and click **Submit**."
+      },
+      "credentials": {
+        "title": "{operator} Authentication",
+        "description": "Enter the local admin password of your router ({host}).",
+        "data": {
+          "username": "Admin username",
+          "password": "Admin password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to reach the router on the local network.",
+      "invalid_auth": "Authentication failed: check your admin password.",
+      "pairing_pending": "Waiting for validation on the Freebox display: press YES and try again.",
+      "pairing_denied": "Freebox authorization timed out or was denied."
+    },
+    "abort": {
+      "already_configured": "This router is already configured in DomoLink Box."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "DomoLink Box Options",
+        "description": "Adjust polling interval and optionally select specific LAN devices to track as `device_tracker`.",
+        "data": {
+          "scan_interval": "Polling interval (seconds)",
+          "enable_trackers": "Enable LAN presence tracking (device_tracker)",
+          "tracked_macs": "Tracked LAN devices (MAC addresses)"
+        }
+      }
+    }
+  }
+}

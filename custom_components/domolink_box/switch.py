@@ -1,0 +1,106 @@
+"""Switch platform for DomoLink Box (Wi-Fi, Guest Wi-Fi, Front LEDs)."""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
+from .const import DOMAIN
+from .coordinator import DomoLinkBoxCoordinator
+from .drivers import BaseBoxDriver
+from .models import BoxSnapshot
+
+
+@dataclass(frozen=True, kw_only=True)
+class DomoLinkBoxSwitchDescription(SwitchEntityDescription):
+    """Describe a DomoLink Box switch."""
+
+    exists_fn: Callable[[BoxSnapshot], bool]
+    is_on_fn: Callable[[BoxSnapshot], bool]
+    set_fn: Callable[[BaseBoxDriver, bool], Awaitable[None]]
+
+
+SWITCH_DESCRIPTIONS: tuple[DomoLinkBoxSwitchDescription, ...] = (
+    DomoLinkBoxSwitchDescription(
+        key="wifi_main",
+        name="Wi-Fi Principal",
+        icon="mdi:wifi",
+        entity_category=EntityCategory.CONFIG,
+        exists_fn=lambda s: s.capabilities.supports_wifi_toggle,
+        is_on_fn=lambda s: s.wifi.enabled,
+        set_fn=lambda d, state: d.async_set_wifi(enabled=state, guest=False),
+    ),
+    DomoLinkBoxSwitchDescription(
+        key="wifi_guest",
+        name="Wi-Fi Invité",
+        icon="mdi:wifi-star",
+        entity_category=EntityCategory.CONFIG,
+        exists_fn=lambda s: s.capabilities.supports_guest_wifi,
+        is_on_fn=lambda s: s.wifi.guest_enabled,
+        set_fn=lambda d, state: d.async_set_wifi(enabled=state, guest=True),
+    ),
+    DomoLinkBoxSwitchDescription(
+        key="led_display",
+        name="Voyants Façade",
+        icon="mdi:led-on",
+        entity_category=EntityCategory.CONFIG,
+        exists_fn=lambda s: s.capabilities.supports_led_toggle,
+        is_on_fn=lambda s: bool(s.device.led_enabled),
+        set_fn=lambda d, state: d.async_set_led(enabled=state),
+    ),
+)
+
+
+class DomoLinkBoxSwitch(CoordinatorEntity[DomoLinkBoxCoordinator], SwitchEntity):
+    """Representation of a DomoLink Box control switch."""
+
+    _attr_has_entity_name = True
+    entity_description: DomoLinkBoxSwitchDescription
+
+    def __init__(
+        self,
+        coordinator: DomoLinkBoxCoordinator,
+        description: DomoLinkBoxSwitchDescription,
+    ) -> None:
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._attr_unique_id = f"{coordinator.unique_box_id}_{description.key}"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def is_on(self) -> bool | None:
+        snap = self.coordinator.data
+        if snap is None:
+            return None
+        return self.entity_description.is_on_fn(snap)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.entity_description.set_fn(self.coordinator.driver, True)
+        await self.coordinator.async_request_refresh()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.entity_description.set_fn(self.coordinator.driver, False)
+        await self.coordinator.async_request_refresh()
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up DomoLink Box switches."""
+    coord: DomoLinkBoxCoordinator = hass.data[DOMAIN][entry.entry_id]
+    snap = coord.data
+    entities = [
+        DomoLinkBoxSwitch(coord, desc)
+        for desc in SWITCH_DESCRIPTIONS
+        if snap is not None and desc.exists_fn(snap)
+    ]
+    async_add_entities(entities)
