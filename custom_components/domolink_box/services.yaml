@@ -20,44 +20,6 @@ refresh:
       selector:
         text:
 
-send_player_command:
-  name: Envoyer une commande au Player TV
-  description: Envoie une touche de télécommande locale au Player / Décodeur TV découvert.
-  fields:
-    player_id:
-      name: Identifiant du Player TV
-      description: Identifiant interne du Player (ex. player_1 ou MAC sans deux-points).
-      required: true
-      selector:
-        text:
-    command:
-      name: Commande
-      description: Touche à simuler (power, ok, up, down, left, right, back, home, vol_up, vol_down, mute, ch_up, ch_down, play_pause, 0-9).
-      required: true
-      selector:
-        select:
-          options:
-            - power
-            - ok
-            - up
-            - down
-            - left
-            - right
-            - back
-            - home
-            - vol_up
-            - vol_down
-            - mute
-            - ch_up
-            - ch_down
-            - play_pause
-    entry_id:
-      name: Entrée de configuration
-      description: Identifiant optionnel de la box cible.
-      required: false
-      selector:
-        text:
-
 set_guest_wifi:
   name: Activer / Désactiver le Wi-Fi invité
   description: Active ou désactive l'accès Wi-Fi invité sur la box opérateur.
@@ -107,6 +69,58 @@ send_player_command:
             - ch_up
             - ch_down
             - play_pause
+    entry_id:
+      name: Entrée de configuration
+      description: Identifiant optionnel de la box cible.
+      required: false
+      selector:
+        text:
+
+wake_on_lan:
+  name: Réveiller un appareil (Wake-on-LAN)
+  description: Envoie un paquet magique Wake-on-LAN à l'adresse MAC cible.
+  fields:
+    mac:
+      name: Adresse MAC
+      description: Adresse MAC de l'appareil à réveiller (ex. AA:BB:CC:DD:EE:FF).
+      required: true
+      selector:
+        text:
+    entry_id:
+      name: Entrée de configuration
+      description: Identifiant optionnel de la box cible.
+      required: false
+      selector:
+        text:
+
+set_host_block:
+  name: Bloquer / Autoriser Internet pour un appareil
+  description: Coupe ou rétablit l'accès Internet d'un équipement LAN (si supporté par la box).
+  fields:
+    mac:
+      name: Adresse MAC
+      description: Adresse MAC de l'appareil cible.
+      required: true
+      selector:
+        text:
+    blocked:
+      name: Bloqué
+      description: Bloquer (true) ou autoriser (false) l'accès Internet.
+      required: true
+      default: true
+      selector:
+        boolean:
+    entry_id:
+      name: Entrée de configuration
+      description: Identifiant optionnel de la box cible.
+      required: false
+      selector:
+        text:
+
+run_speedtest:
+  name: Tester la latence & débit WAN
+  description: Lance un test léger à la demande (latence + téléchargement borné 1 Mo).
+  fields:
     entry_id:
       name: Entrée de configuration
       description: Identifiant optionnel de la box cible.

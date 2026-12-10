@@ -59,7 +59,11 @@
           "enable_subdevices": "Enable sub-devices (Wi-Fi Repeaters & TV Players)",
           "enable_trackers": "Enable LAN presence tracking (device_tracker)",
           "tracked_macs": "Tracked LAN devices (MAC addresses)",
-          "freebox_remote_code": "Freebox network remote code (optional, 8 digits)"
+          "freebox_remote_code": "Freebox network remote code (optional, 8 digits)",
+          "wifi_schedule_enabled": "Wi-Fi Night / Eco Scheduler",
+          "wifi_schedule_target": "Wi-Fi scheduler target",
+          "wifi_schedule_off_time": "Wi-Fi switch-off time (HH:MM)",
+          "wifi_schedule_on_time": "Wi-Fi switch-on time (HH:MM)"
         }
       }
     }

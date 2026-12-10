@@ -127,6 +127,53 @@ SENSOR_DESCRIPTIONS: tuple[DomoLinkBoxSensorDescription, ...] = (
         value_fn=lambda s: s.online_players_count,
         attrs_fn=lambda s: {"total_known": len(s.players)},
     ),
+    DomoLinkBoxSensorDescription(
+        key="sfp_rx_power",
+        name="Puissance Optique RX",
+        icon="mdi:fiber-optic",
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+        native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        suggested_display_precision=2,
+        exists_fn=lambda s: s.line_diag.sfp_rx_power_dbm is not None,
+        value_fn=lambda s: s.line_diag.sfp_rx_power_dbm,
+        attrs_fn=lambda s: {
+            "tx_dbm": s.line_diag.sfp_tx_power_dbm,
+            "model": s.line_diag.sfp_model,
+            "vendor": s.line_diag.sfp_vendor,
+        },
+    ),
+    DomoLinkBoxSensorDescription(
+        key="dsl_noise_down",
+        name="Marge au bruit DSL",
+        icon="mdi:sine-wave",
+        native_unit_of_measurement="dB",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        suggested_display_precision=1,
+        exists_fn=lambda s: s.line_diag.dsl_noise_down_db is not None,
+        value_fn=lambda s: s.line_diag.dsl_noise_down_db,
+        attrs_fn=lambda s: {
+            "noise_up_db": s.line_diag.dsl_noise_up_db,
+            "attn_down_db": s.line_diag.dsl_attn_down_db,
+            "attn_up_db": s.line_diag.dsl_attn_up_db,
+        },
+    ),
+    DomoLinkBoxSensorDescription(
+        key="wan_latency",
+        name="Latence WAN",
+        icon="mdi:speedometer",
+        native_unit_of_measurement="ms",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        suggested_display_precision=1,
+        exists_fn=lambda s: s.last_speedtest is not None and s.last_speedtest.latency_ms is not None,
+        value_fn=lambda s: s.last_speedtest.latency_ms if s.last_speedtest else None,
+        attrs_fn=lambda s: {
+            "download_mbps": s.last_speedtest.download_mbps if s.last_speedtest else None,
+        },
+    ),
 )
 
 

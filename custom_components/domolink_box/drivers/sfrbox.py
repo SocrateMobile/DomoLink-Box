@@ -19,6 +19,7 @@ from ..models import (
     CallDirection,
     CallEntry,
     LanHost,
+    LineDiagnostics,
     PlayerPowerState,
     RemoteCommand,
     RepeaterLinkType,
@@ -433,6 +434,18 @@ class SfrBoxDriver(BaseBoxDriver):
                 )
             )
 
+        line_diag = LineDiagnostics()
+        if dsl_root is not None and dsl_root.find("dsl") is not None:
+            dsl_a = dsl_root.find("dsl").attrib  # type: ignore[union-attr]
+            if dsl_a.get("noise_down") is not None:
+                line_diag.dsl_noise_down_db = round(safe_float(dsl_a.get("noise_down")), 1)
+            if dsl_a.get("noise_up") is not None:
+                line_diag.dsl_noise_up_db = round(safe_float(dsl_a.get("noise_up")), 1)
+            if dsl_a.get("attenuation_down") is not None:
+                line_diag.dsl_attn_down_db = round(safe_float(dsl_a.get("attenuation_down")), 1)
+            if dsl_a.get("attenuation_up") is not None:
+                line_diag.dsl_attn_up_db = round(safe_float(dsl_a.get("attenuation_up")), 1)
+
         capabilities = BoxCapabilities(
             supports_wifi_toggle=need_auth,
             supports_guest_wifi=False,
@@ -445,6 +458,9 @@ class SfrBoxDriver(BaseBoxDriver):
             supports_tv_players=bool(players),
             supports_player_remote=any(p.supports_remote for p in players),
             supports_repeater_reboot=False,
+            supports_wol=True,
+            supports_line_diagnostics=(line_diag.dsl_noise_down_db is not None),
+            supports_wifi_schedule=True,
         )
 
         return BoxSnapshot(
@@ -456,6 +472,7 @@ class SfrBoxDriver(BaseBoxDriver):
             calls=calls,
             repeaters=repeaters,
             players=players,
+            line_diag=line_diag,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:

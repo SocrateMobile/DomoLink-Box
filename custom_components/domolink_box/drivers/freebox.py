@@ -23,9 +23,12 @@ from ..models import (
     CallDirection,
     CallEntry,
     LanHost,
+    LineDiagnostics,
     PlayerPowerState,
+    PortForwardRule,
     RemoteCommand,
     RepeaterLinkType,
+    StaticDhcpLease,
     TvPlayer,
     WanStatus,
     WifiRepeater,
@@ -40,6 +43,7 @@ from .base import (
     safe_float,
     safe_int,
 )
+from ..network_tools import async_send_wol
 
 _FREEBOX_REMOTE_KEYS: dict[RemoteCommand, str] = {
     "power": "power",
@@ -278,6 +282,11 @@ class FreeboxDriver(BaseBoxDriver):
             lan_hosts,
             call_logs,
             players_raw,
+            ftth_raw,
+            xdsl_raw,
+            nat_raw,
+            dhcp_raw,
+            parental_raw,
         ) = await asyncio.gather(
             self._raw_request("GET", "connection/"),
             self._raw_request("GET", "system/"),
@@ -288,6 +297,11 @@ class FreeboxDriver(BaseBoxDriver):
             self._optional_get("lan/browser/pub/"),
             self._optional_get("call/log/"),
             self._optional_get("player/"),
+            self._optional_get("connection/ftth/"),
+            self._optional_get("connection/xdsl/"),
+            self._optional_get("fw/redir/"),
+            self._optional_get("dhcp/static_lease/"),
+            self._optional_get("parental/filter/"),
         )
 
         conn = conn_resp.get("result") or {}
@@ -684,6 +698,80 @@ class FreeboxDriver(BaseBoxDriver):
                     )
                 )
 
+        # Line diagnostics (FTTH SFP & xDSL)
+        line_diag = LineDiagnostics()
+        if isinstance(ftth_raw, dict):
+            rx_raw = ftth_raw.get("sfp_pwr_rx")
+            tx_raw = ftth_raw.get("sfp_pwr_tx")
+            rx_dbm = safe_float(rx_raw, -99999.0)
+            tx_dbm = safe_float(tx_raw, -99999.0)
+            if rx_dbm > -90000 and abs(rx_dbm) > 100:
+                rx_dbm = round(rx_dbm / 100.0, 2)
+            if tx_dbm > -90000 and abs(tx_dbm) > 100:
+                tx_dbm = round(tx_dbm / 100.0, 2)
+            line_diag.sfp_present = ftth_raw.get("sfp_present")
+            line_diag.sfp_model = str(ftth_raw.get("sfp_model") or "") or None
+            line_diag.sfp_vendor = str(ftth_raw.get("sfp_vendor") or "") or None
+            line_diag.sfp_rx_power_dbm = round(rx_dbm, 2) if rx_dbm > -90000 else None
+            line_diag.sfp_tx_power_dbm = round(tx_dbm, 2) if tx_dbm > -90000 else None
+
+        if isinstance(xdsl_raw, dict):
+            down_b = xdsl_raw.get("down") if isinstance(xdsl_raw.get("down"), dict) else {}
+            up_b = xdsl_raw.get("up") if isinstance(xdsl_raw.get("up"), dict) else {}
+            if down_b.get("snr") is not None:
+                line_diag.dsl_noise_down_db = round(safe_float(down_b.get("snr")) / 10.0, 1)
+            if up_b.get("snr") is not None:
+                line_diag.dsl_noise_up_db = round(safe_float(up_b.get("snr")) / 10.0, 1)
+            if down_b.get("attn") is not None:
+                line_diag.dsl_attn_down_db = round(safe_float(down_b.get("attn")) / 10.0, 1)
+            if up_b.get("attn") is not None:
+                line_diag.dsl_attn_up_db = round(safe_float(up_b.get("attn")) / 10.0, 1)
+
+        # NAT Port Forwarding & Static DHCP leases
+        nat_rules: list[PortForwardRule] = []
+        if isinstance(nat_raw, list):
+            for nr in nat_raw:
+                if not isinstance(nr, dict):
+                    continue
+                nat_rules.append(
+                    PortForwardRule(
+                        id=str(nr.get("id") or ""),
+                        comment=str(nr.get("comment") or ""),
+                        protocol=str(nr.get("ip_proto") or nr.get("proto") or "tcp").lower(),
+                        wan_port_start=safe_int(nr.get("wan_port_start")),
+                        wan_port_end=safe_int(nr.get("wan_port_end") or nr.get("wan_port_start")),
+                        lan_ip=str(nr.get("lan_ip") or ""),
+                        lan_port=safe_int(nr.get("lan_port")),
+                        enabled=bool(nr.get("enabled", True)),
+                    )
+                )
+
+        dhcp_leases: list[StaticDhcpLease] = []
+        if isinstance(dhcp_raw, list):
+            for dl in dhcp_raw:
+                if not isinstance(dl, dict):
+                    continue
+                dhcp_leases.append(
+                    StaticDhcpLease(
+                        mac=str(dl.get("mac") or "").upper(),
+                        ip=str(dl.get("ip") or ""),
+                        hostname=str(dl.get("hostname") or ""),
+                        comment=str(dl.get("comment") or ""),
+                    )
+                )
+
+        blocked_macs: set[str] = set()
+        if isinstance(parental_raw, list):
+            for pf in parental_raw:
+                if not isinstance(pf, dict):
+                    continue
+                if str(pf.get("filter_state") or "").lower() == "denied" and pf.get("macs"):
+                    for m in pf.get("macs") or []:
+                        blocked_macs.add(str(m).upper())
+        for host_obj in hosts:
+            if host_obj.mac in blocked_macs:
+                host_obj.blocked = True
+
         capabilities = BoxCapabilities(
             supports_wifi_toggle=True,
             supports_guest_wifi=isinstance(custom_keys, list),
@@ -692,10 +780,19 @@ class FreeboxDriver(BaseBoxDriver):
             supports_wps=False,
             supports_call_log=isinstance(call_logs, list),
             supports_temperature=(cpu_temp is not None),
+            supports_host_block=isinstance(parental_raw, list),
             supports_repeaters=bool(repeaters) or isinstance(wifi_aps, list),
             supports_tv_players=bool(players) or isinstance(players_raw, list),
             supports_player_remote=any(p.supports_remote for p in players),
             supports_repeater_reboot=False,
+            supports_wol=True,
+            supports_line_diagnostics=(
+                line_diag.sfp_rx_power_dbm is not None
+                or line_diag.dsl_noise_down_db is not None
+            ),
+            supports_nat_rules=isinstance(nat_raw, list),
+            supports_dhcp_static=isinstance(dhcp_raw, list),
+            supports_wifi_schedule=True,
         )
 
         return BoxSnapshot(
@@ -707,6 +804,9 @@ class FreeboxDriver(BaseBoxDriver):
             calls=calls,
             repeaters=repeaters,
             players=players,
+            line_diag=line_diag,
+            nat_rules=nat_rules,
+            dhcp_leases=dhcp_leases,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
@@ -779,4 +879,49 @@ class FreeboxDriver(BaseBoxDriver):
 
         raise BoxUnsupportedActionError(
             "Configurez le code télécommande Freebox dans les options pour piloter cette touche."
+        )
+
+    async def async_wake_on_lan(self, mac: str) -> None:
+        """Trigger Freebox LAN WoL API and local UDP magic packet."""
+        try:
+            await self._raw_request("POST", "lan/wol/pub/", json_body={"mac": mac, "password": ""})
+        except BoxDriverError:
+            pass
+        await async_send_wol(mac)
+
+    async def async_set_host_blocked(self, mac: str, blocked: bool) -> None:
+        """Create/update a Freebox parental filter rule for a MAC address."""
+        mac_up = mac.strip().upper()
+        existing = await self._optional_get("parental/filter/")
+        if isinstance(existing, list):
+            for pf in existing:
+                if not isinstance(pf, dict):
+                    continue
+                macs = [str(m).upper() for m in (pf.get("macs") or [])]
+                if mac_up in macs and pf.get("id") is not None:
+                    await self._raw_request(
+                        "PUT",
+                        f"parental/filter/{pf['id']}",
+                        json_body={"filter_state": "denied" if blocked else "allowed"},
+                    )
+                    return
+        if blocked:
+            await self._raw_request(
+                "POST",
+                "parental/filter/",
+                json_body={
+                    "macs": [mac_up],
+                    "filter_state": "denied",
+                    "desc": f"DomoLink Block {mac_up}",
+                },
+            )
+
+    async def async_add_static_lease(
+        self, mac: str, ip: str, comment: str = ""
+    ) -> None:
+        """Create a static DHCP reservation on Freebox OS."""
+        await self._raw_request(
+            "POST",
+            "dhcp/static_lease/",
+            json_body={"mac": mac.strip().upper(), "ip": ip.strip(), "comment": comment},
         )

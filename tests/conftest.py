@@ -229,7 +229,9 @@ def _install_ha_stubs_if_missing() -> None:
     sens.SensorEntity = object
 
     bsens = _mk_mod("homeassistant.components.binary_sensor")
-    bsens.BinarySensorDeviceClass = types.SimpleNamespace(CONNECTIVITY="connectivity", RUNNING="running")
+    bsens.BinarySensorDeviceClass = types.SimpleNamespace(
+        CONNECTIVITY="connectivity", RUNNING="running", PROBLEM="problem"
+    )
     bsens.BinarySensorEntityDescription = _DescBase
     bsens.BinarySensorEntity = object
 

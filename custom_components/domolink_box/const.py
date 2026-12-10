@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "1.2.0"
+VERSION = "2.0.0"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -70,12 +70,20 @@ CONF_ENABLE_TRACKERS = "enable_trackers"
 CONF_TRACKED_MACS = "tracked_macs"
 CONF_ENABLE_SUBDEVICES = "enable_subdevices"
 CONF_FREEBOX_REMOTE_CODE = "freebox_remote_code"
+CONF_WIFI_SCHEDULE_ENABLED = "wifi_schedule_enabled"
+CONF_WIFI_SCHEDULE_TARGET = "wifi_schedule_target"
+CONF_WIFI_SCHEDULE_OFF_TIME = "wifi_schedule_off_time"
+CONF_WIFI_SCHEDULE_ON_TIME = "wifi_schedule_on_time"
 
 DEFAULT_SCAN_INTERVAL = 30
 MIN_SCAN_INTERVAL = 15
 MAX_SCAN_INTERVAL = 300
 DEFAULT_ENABLE_TRACKERS = False
 DEFAULT_ENABLE_SUBDEVICES = True
+DEFAULT_WIFI_SCHEDULE_ENABLED = False
+DEFAULT_WIFI_SCHEDULE_TARGET = "guest"
+DEFAULT_WIFI_SCHEDULE_OFF_TIME = "23:00"
+DEFAULT_WIFI_SCHEDULE_ON_TIME = "07:00"
 
 # Freebox App Identity
 FREEBOX_APP_ID = "fr.domolink.box"
@@ -88,6 +96,9 @@ SERVICE_REBOOT = "reboot"
 SERVICE_REFRESH = "refresh"
 SERVICE_SET_GUEST_WIFI = "set_guest_wifi"
 SERVICE_SEND_PLAYER_COMMAND = "send_player_command"
+SERVICE_WAKE_ON_LAN = "wake_on_lan"
+SERVICE_SET_HOST_BLOCK = "set_host_block"
+SERVICE_RUN_SPEEDTEST = "run_speedtest"
 
 # WebSocket Commands
 WS_GET_SNAPSHOT = f"{DOMAIN}/get_snapshot"
@@ -98,6 +109,10 @@ WS_REBOOT = f"{DOMAIN}/reboot"
 WS_REFRESH_NOW = f"{DOMAIN}/refresh_now"
 WS_PLAYER_COMMAND = f"{DOMAIN}/player_command"
 WS_REBOOT_REPEATER = f"{DOMAIN}/reboot_repeater"
+WS_WOL = f"{DOMAIN}/wol"
+WS_SET_HOST_BLOCK = f"{DOMAIN}/set_host_block"
+WS_ADD_STATIC_LEASE = f"{DOMAIN}/add_static_lease"
+WS_RUN_SPEEDTEST = f"{DOMAIN}/run_speedtest"
 
 # Diagnostics Redaction Keys
 TO_REDACT: set[str] = {
@@ -120,4 +135,7 @@ TO_REDACT: set[str] = {
     "contact_name",
     "tracked_macs",
     "freebox_remote_code",
+    "lan_ip",
+    "ip",
+    "comment",
 }

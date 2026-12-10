@@ -34,6 +34,10 @@ async def _do_refresh(coord: DomoLinkBoxCoordinator) -> None:
     await coord.async_request_refresh()
 
 
+async def _do_speedtest(coord: DomoLinkBoxCoordinator) -> None:
+    await coord.async_run_speedtest()
+
+
 BUTTON_DESCRIPTIONS: tuple[DomoLinkBoxButtonDescription, ...] = (
     DomoLinkBoxButtonDescription(
         key="reboot_box",
@@ -49,6 +53,13 @@ BUTTON_DESCRIPTIONS: tuple[DomoLinkBoxButtonDescription, ...] = (
         icon="mdi:refresh",
         entity_category=EntityCategory.DIAGNOSTIC,
         press_fn=_do_refresh,
+    ),
+    DomoLinkBoxButtonDescription(
+        key="run_speedtest",
+        name="Tester Latence & Débit WAN",
+        icon="mdi:speedometer",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        press_fn=_do_speedtest,
     ),
 )
 

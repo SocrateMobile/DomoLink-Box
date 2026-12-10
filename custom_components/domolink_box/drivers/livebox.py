@@ -17,9 +17,12 @@ from ..models import (
     CallDirection,
     CallEntry,
     LanHost,
+    LineDiagnostics,
     PlayerPowerState,
+    PortForwardRule,
     RemoteCommand,
     RepeaterLinkType,
+    StaticDhcpLease,
     TvPlayer,
     WanStatus,
     WifiRepeater,
@@ -260,6 +263,9 @@ class LiveboxDriver(BaseBoxDriver):
             self._optional_ws("VoiceService.VoiceApplication", "getCallList"),
             self._optional_ws("HomeLan", "getWANCounters"),
             self._optional_ws("Devices", "get", {"expression": "physical and !self and !voice"}),
+            self._optional_ws("NeMo.Intf.veip0", "getMIBs", {"mibs": "gpon"}),
+            self._optional_ws("Firewall", "getPortForwarding"),
+            self._optional_ws("DHCPv4.Server.Pool.default", "getStaticLeases"),
         ]
         if need_topology:
             coros.append(
@@ -267,9 +273,21 @@ class LiveboxDriver(BaseBoxDriver):
             )
 
         results = await asyncio.gather(*coros)
-        dev_res, wan_res, wifi_res, guest_res, hosts_res, calls_res, stats_res, devices_res = results[:8]
-        if need_topology and len(results) > 8 and results[8]:
-            self._cached_topology = results[8]
+        (
+            dev_res,
+            wan_res,
+            wifi_res,
+            guest_res,
+            hosts_res,
+            calls_res,
+            stats_res,
+            devices_res,
+            gpon_res,
+            nat_res,
+            dhcp_res,
+        ) = results[:11]
+        if need_topology and len(results) > 11 and results[11]:
+            self._cached_topology = results[11]
             self._last_topology_ts = now
 
         dev_st = dev_res.get("status") if isinstance(dev_res.get("status"), dict) else {}
@@ -498,6 +516,51 @@ class LiveboxDriver(BaseBoxDriver):
             if host_obj.parent_node_id and host_obj.parent_node_id in rep_name_by_id:
                 host_obj.parent_node_name = rep_name_by_id[host_obj.parent_node_id]
 
+        line_diag = LineDiagnostics()
+        gpon_st = (gpon_res.get("status") if isinstance(gpon_res, dict) else {}) or {}
+        if isinstance(gpon_st, dict):
+            veip = gpon_st.get("veip0") if isinstance(gpon_st.get("veip0"), dict) else gpon_st
+            if isinstance(veip, dict):
+                if veip.get("SignalRxPower") is not None:
+                    rx_v = safe_float(veip.get("SignalRxPower"), -99999.0)
+                    if rx_v > -90000:
+                        line_diag.sfp_rx_power_dbm = round(rx_v / 1000.0 if abs(rx_v) > 100 else rx_v, 2)
+                if veip.get("SignalTxPower") is not None:
+                    tx_v = safe_float(veip.get("SignalTxPower"), -99999.0)
+                    if tx_v > -90000:
+                        line_diag.sfp_tx_power_dbm = round(tx_v / 1000.0 if abs(tx_v) > 100 else tx_v, 2)
+
+        nat_rules: list[PortForwardRule] = []
+        raw_nat = nat_res.get("status") if isinstance(nat_res, dict) else None
+        if isinstance(raw_nat, dict):
+            for rid, nr in raw_nat.items():
+                if isinstance(nr, dict):
+                    nat_rules.append(
+                        PortForwardRule(
+                            id=str(rid),
+                            comment=str(nr.get("Description") or rid),
+                            protocol=str(nr.get("Protocol") or "tcp").lower(),
+                            wan_port_start=safe_int(nr.get("ExternalPort")),
+                            wan_port_end=safe_int(nr.get("ExternalPortEndRange") or nr.get("ExternalPort")),
+                            lan_ip=str(nr.get("DestinationIPAddress") or ""),
+                            lan_port=safe_int(nr.get("InternalPort")),
+                            enabled=bool(nr.get("Enable", True)),
+                        )
+                    )
+
+        dhcp_leases: list[StaticDhcpLease] = []
+        raw_dhcp = dhcp_res.get("status") if isinstance(dhcp_res, dict) else None
+        if isinstance(raw_dhcp, dict):
+            for mac_k, dl in raw_dhcp.items():
+                if isinstance(dl, dict):
+                    dhcp_leases.append(
+                        StaticDhcpLease(
+                            mac=str(dl.get("MACAddress") or mac_k).upper(),
+                            ip=str(dl.get("IPAddress") or ""),
+                            hostname=str(dl.get("FriendlyName") or ""),
+                        )
+                    )
+
         capabilities = BoxCapabilities(
             supports_wifi_toggle=True,
             supports_guest_wifi=bool(guest_st),
@@ -506,10 +569,16 @@ class LiveboxDriver(BaseBoxDriver):
             supports_wps=False,
             supports_call_log=isinstance(raw_calls, list),
             supports_temperature=False,
+            supports_host_block=True,
             supports_repeaters=bool(repeaters),
             supports_tv_players=bool(players),
             supports_player_remote=any(p.supports_remote for p in players),
             supports_repeater_reboot=False,
+            supports_wol=True,
+            supports_line_diagnostics=(line_diag.sfp_rx_power_dbm is not None),
+            supports_nat_rules=bool(nat_rules),
+            supports_dhcp_static=bool(dhcp_leases),
+            supports_wifi_schedule=True,
         )
 
         return BoxSnapshot(
@@ -521,6 +590,9 @@ class LiveboxDriver(BaseBoxDriver):
             calls=calls,
             repeaters=repeaters,
             players=players,
+            line_diag=line_diag,
+            nat_rules=nat_rules,
+            dhcp_leases=dhcp_leases,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
@@ -556,3 +628,12 @@ class LiveboxDriver(BaseBoxDriver):
             raise
         except Exception as err:
             raise classify_network_error(err, "Orange TV remote control failed") from err
+
+    async def async_set_host_blocked(self, mac: str, blocked: bool) -> None:
+        """Block or unblock internet access for a LAN host via Livebox Scheduler."""
+        mac_up = mac.strip().upper()
+        await self._ws_call(
+            "Scheduler",
+            "overrideSchedule",
+            {"type": "ToD", "ID": mac_up, "override": "Disable" if blocked else "Enable"},
+        )

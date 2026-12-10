@@ -16,9 +16,12 @@ from ..models import (
     CallDirection,
     CallEntry,
     LanHost,
+    LineDiagnostics,
     PlayerPowerState,
+    PortForwardRule,
     RemoteCommand,
     RepeaterLinkType,
+    StaticDhcpLease,
     TvPlayer,
     WanStatus,
     WifiRepeater,
@@ -228,7 +231,7 @@ class BboxDriver(BaseBoxDriver):
 
     async def async_fetch_snapshot(self) -> BoxSnapshot:
         """Fetch Bbox state across /api/v1 endpoints and build BoxSnapshot."""
-        dev_raw, wan_ip_raw, wan_stats_raw, wifi_raw, hosts_raw, disp_raw, calls_raw = (
+        dev_raw, wan_ip_raw, wan_stats_raw, wifi_raw, hosts_raw, disp_raw, calls_raw, nat_raw, dhcp_raw = (
             await asyncio.gather(
                 self._api_request("GET", "device"),
                 self._optional_get("wan/ip"),
@@ -237,6 +240,8 @@ class BboxDriver(BaseBoxDriver):
                 self._optional_get("hosts"),
                 self._optional_get("device/display"),
                 self._optional_get("voip/fullcalllog"),
+                self._optional_get("nat/rules"),
+                self._optional_get("dhcp/leases"),
             )
         )
 
@@ -448,6 +453,35 @@ class BboxDriver(BaseBoxDriver):
                 )
             )
 
+        nat_rules: list[PortForwardRule] = []
+        raw_nat = nat_raw.get("rules") if isinstance(nat_raw.get("rules"), list) else []
+        for nr in raw_nat:
+            if isinstance(nr, dict):
+                nat_rules.append(
+                    PortForwardRule(
+                        id=str(nr.get("id") or ""),
+                        comment=str(nr.get("description") or nr.get("name") or ""),
+                        protocol=str(nr.get("protocol") or "tcp").lower(),
+                        wan_port_start=safe_int(nr.get("extport")),
+                        wan_port_end=safe_int(nr.get("extport")),
+                        lan_ip=str(nr.get("dstip") or ""),
+                        lan_port=safe_int(nr.get("dstport")),
+                        enabled=(safe_int(nr.get("enable"), 1) == 1),
+                    )
+                )
+
+        dhcp_leases: list[StaticDhcpLease] = []
+        raw_dhcp = dhcp_raw.get("leases") if isinstance(dhcp_raw.get("leases"), list) else []
+        for dl in raw_dhcp:
+            if isinstance(dl, dict) and dl.get("static"):
+                dhcp_leases.append(
+                    StaticDhcpLease(
+                        mac=str(dl.get("macaddress") or "").upper(),
+                        ip=str(dl.get("ipaddress") or ""),
+                        hostname=str(dl.get("hostname") or ""),
+                    )
+                )
+
         capabilities = BoxCapabilities(
             supports_wifi_toggle=True,
             supports_guest_wifi=bool(guest_blk),
@@ -460,6 +494,10 @@ class BboxDriver(BaseBoxDriver):
             supports_tv_players=bool(players),
             supports_player_remote=any(p.supports_remote for p in players),
             supports_repeater_reboot=False,
+            supports_wol=True,
+            supports_nat_rules=bool(nat_rules),
+            supports_dhcp_static=bool(dhcp_leases),
+            supports_wifi_schedule=True,
         )
 
         return BoxSnapshot(
@@ -471,6 +509,8 @@ class BboxDriver(BaseBoxDriver):
             calls=calls,
             repeaters=repeaters,
             players=players,
+            nat_rules=nat_rules,
+            dhcp_leases=dhcp_leases,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:

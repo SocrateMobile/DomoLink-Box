@@ -59,7 +59,11 @@
           "enable_subdevices": "Activer les sous-appareils (Répéteurs Wi-Fi & Players TV)",
           "enable_trackers": "Activer le suivi de présence (device_tracker)",
           "tracked_macs": "Appareils LAN à suivre (adresses MAC)",
-          "freebox_remote_code": "Code télécommande réseau Freebox (optionnel, 8 chiffres)"
+          "freebox_remote_code": "Code télécommande réseau Freebox (optionnel, 8 chiffres)",
+          "wifi_schedule_enabled": "Planificateur Wi-Fi Mode Nuit / Éco",
+          "wifi_schedule_target": "Cible du planificateur Wi-Fi",
+          "wifi_schedule_off_time": "Heure d'extinction Wi-Fi (HH:MM)",
+          "wifi_schedule_on_time": "Heure de réactivation Wi-Fi (HH:MM)"
         }
       }
     }

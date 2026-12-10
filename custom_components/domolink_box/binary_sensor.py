@@ -52,6 +52,14 @@ BINARY_DESCRIPTIONS: tuple[DomoLinkBoxBinarySensorDescription, ...] = (
             "bands_active": list(s.wifi.bands_active),
         },
     ),
+    DomoLinkBoxBinarySensorDescription(
+        key="repeater_offline_alert",
+        name="Alerte Répéteur Hors Ligne",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        icon="mdi:wifi-alert",
+        exists_fn=lambda s: bool(s.repeaters),
+        is_on_fn=lambda s: s.has_offline_repeater,
+    ),
 )
 
 

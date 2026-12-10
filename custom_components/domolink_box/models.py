@@ -58,6 +58,11 @@ class BoxCapabilities:
     supports_tv_players: bool = False
     supports_player_remote: bool = False
     supports_repeater_reboot: bool = False
+    supports_wol: bool = True
+    supports_line_diagnostics: bool = False
+    supports_nat_rules: bool = False
+    supports_dhcp_static: bool = False
+    supports_wifi_schedule: bool = True
 
 
 @dataclass(slots=True)
@@ -119,6 +124,7 @@ class LanHost:
     port_type: str | None = None  # "wifi" | "rj45" | "sfp" | "sfp+"
     parent_node_id: str | None = None
     parent_node_name: str | None = None
+    blocked: bool = False
 
 
 @dataclass(slots=True)
@@ -170,6 +176,66 @@ class TvPlayer:
 
 
 @dataclass(slots=True)
+class LineDiagnostics:
+    """Optical FTTH (SFP) or xDSL physical line diagnostics."""
+
+    sfp_present: bool | None = None
+    sfp_model: str | None = None
+    sfp_vendor: str | None = None
+    sfp_rx_power_dbm: float | None = None
+    sfp_tx_power_dbm: float | None = None
+    sfp_temp_c: float | None = None
+    dsl_noise_down_db: float | None = None
+    dsl_noise_up_db: float | None = None
+    dsl_attn_down_db: float | None = None
+    dsl_attn_up_db: float | None = None
+
+
+@dataclass(slots=True)
+class PortForwardRule:
+    """NAT / Port Forwarding rule (admin-only)."""
+
+    id: str
+    comment: str
+    protocol: str
+    wan_port_start: int
+    wan_port_end: int
+    lan_ip: str
+    lan_port: int
+    enabled: bool = True
+
+
+@dataclass(slots=True)
+class StaticDhcpLease:
+    """Static DHCP IP reservation (admin-only)."""
+
+    mac: str
+    ip: str
+    hostname: str = ""
+    comment: str = ""
+
+
+@dataclass(slots=True)
+class BandwidthSample:
+    """Single WAN rate sample for local 24h sparkline."""
+
+    ts_iso: str
+    down_kbps: float
+    up_kbps: float
+
+
+@dataclass(slots=True)
+class SpeedTestResult:
+    """On-demand WAN latency / throughput diagnostic."""
+
+    ts_iso: str
+    latency_ms: float | None = None
+    download_mbps: float | None = None
+    target: str = ""
+    ok: bool = False
+
+
+@dataclass(slots=True)
 class BoxSnapshot:
     """Complete normalized snapshot of one ISP router."""
 
@@ -181,6 +247,11 @@ class BoxSnapshot:
     calls: list[CallEntry] = field(default_factory=list)
     repeaters: list[WifiRepeater] = field(default_factory=list)
     players: list[TvPlayer] = field(default_factory=list)
+    line_diag: LineDiagnostics = field(default_factory=LineDiagnostics)
+    nat_rules: list[PortForwardRule] = field(default_factory=list)
+    dhcp_leases: list[StaticDhcpLease] = field(default_factory=list)
+    history: list[BandwidthSample] = field(default_factory=list)
+    last_speedtest: SpeedTestResult | None = None
     last_update_utc: str = field(default_factory=utc_now_iso)
 
     @property
@@ -235,6 +306,11 @@ class BoxSnapshot:
         """Count currently reachable TV players."""
         return sum(1 for p in self.players if p.online)
 
+    @property
+    def has_offline_repeater(self) -> bool:
+        """Return True if at least one known Wi-Fi repeater is offline."""
+        return any(not r.online for r in self.repeaters)
+
     def to_admin_dict(self) -> dict[str, Any]:
         """Serialize full snapshot for admin-only WebSocket endpoint."""
         return asdict(self)
@@ -277,7 +353,23 @@ class BoxSnapshot:
                 "repeaters_total": len(self.repeaters),
                 "players_online": self.online_players_count,
                 "players_total": len(self.players),
+                "nat_rules_count": len(self.nat_rules),
+                "dhcp_leases_count": len(self.dhcp_leases),
             },
+            "line_diag": {
+                "sfp_rx_power_dbm": self.line_diag.sfp_rx_power_dbm,
+                "dsl_noise_down_db": self.line_diag.dsl_noise_down_db,
+            },
+            "has_offline_repeater": self.has_offline_repeater,
+            "last_speedtest": (
+                {
+                    "latency_ms": self.last_speedtest.latency_ms,
+                    "download_mbps": self.last_speedtest.download_mbps,
+                    "ts_iso": self.last_speedtest.ts_iso,
+                }
+                if self.last_speedtest
+                else None
+            ),
             "capabilities": asdict(self.capabilities),
             "last_update_utc": self.last_update_utc,
         }

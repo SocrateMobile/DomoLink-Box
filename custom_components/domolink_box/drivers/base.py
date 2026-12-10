@@ -9,6 +9,7 @@ from typing import Any
 import aiohttp
 
 from ..models import BoxSnapshot, OperatorType, RemoteCommand, TvPlayer, WifiRepeater
+from ..network_tools import async_send_wol
 
 
 class BoxDriverError(Exception):
@@ -171,6 +172,24 @@ class BaseBoxDriver(ABC):
         """Reboot a discovered Wi-Fi repeater (when supported)."""
         raise BoxUnsupportedActionError(
             f"Wi-Fi repeater reboot is not supported on {self.operator}"
+        )
+
+    async def async_set_host_blocked(self, mac: str, blocked: bool) -> None:
+        """Block or unblock internet access for a LAN host by MAC."""
+        raise BoxUnsupportedActionError(
+            f"LAN host blocking is not supported on {self.operator}"
+        )
+
+    async def async_wake_on_lan(self, mac: str) -> None:
+        """Send a Wake-on-LAN magic packet to a LAN host MAC."""
+        await async_send_wol(mac)
+
+    async def async_add_static_lease(
+        self, mac: str, ip: str, comment: str = ""
+    ) -> None:
+        """Create a static DHCP reservation (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"Static DHCP reservation is not supported on {self.operator}"
         )
 
     async def async_close(self) -> None:

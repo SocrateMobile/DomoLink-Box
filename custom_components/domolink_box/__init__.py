@@ -23,17 +23,24 @@ from .const import (
     PLATFORMS,
     SERVICE_REBOOT,
     SERVICE_REFRESH,
+    SERVICE_RUN_SPEEDTEST,
     SERVICE_SEND_PLAYER_COMMAND,
     SERVICE_SET_GUEST_WIFI,
+    SERVICE_SET_HOST_BLOCK,
+    SERVICE_WAKE_ON_LAN,
     VERSION,
+    WS_ADD_STATIC_LEASE,
     WS_GET_CARD_DATA,
     WS_GET_SNAPSHOT,
     WS_PLAYER_COMMAND,
     WS_REBOOT,
     WS_REBOOT_REPEATER,
     WS_REFRESH_NOW,
+    WS_RUN_SPEEDTEST,
+    WS_SET_HOST_BLOCK,
     WS_SET_LED,
     WS_SET_WIFI,
+    WS_WOL,
 )
 from .coordinator import DomoLinkBoxCoordinator
 from .drivers import BoxDriverError, create_box_driver
@@ -323,6 +330,122 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
                 return
         connection.send_error(msg["id"], "not_found", f"Repeater {rep_id} not found")
 
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_WOL,
+            vol.Optional("entry_id"): str,
+            vol.Required("mac"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_wol(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            for _, coord in coords:
+                await coord.driver.async_wake_on_lan(str(msg["mac"]))
+                break
+        except (BoxDriverError, ValueError) as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SET_HOST_BLOCK,
+            vol.Optional("entry_id"): str,
+            vol.Required("mac"): str,
+            vol.Required("blocked"): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_host_block(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            for _, coord in coords:
+                await coord.driver.async_set_host_blocked(str(msg["mac"]), bool(msg["blocked"]))
+                await coord.async_request_refresh()
+                break
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_ADD_STATIC_LEASE,
+            vol.Optional("entry_id"): str,
+            vol.Required("mac"): str,
+            vol.Required("ip"): str,
+            vol.Optional("comment", default=""): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_add_static_lease(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            for _, coord in coords:
+                await coord.driver.async_add_static_lease(
+                    str(msg["mac"]), str(msg["ip"]), str(msg.get("comment") or "")
+                )
+                await coord.async_request_refresh()
+                break
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_RUN_SPEEDTEST,
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_run_speedtest(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        res = await coords[0][1].async_run_speedtest()
+        connection.send_result(
+            msg["id"],
+            {
+                "ok": res.ok,
+                "latency_ms": res.latency_ms,
+                "download_mbps": res.download_mbps,
+                "ts_iso": res.ts_iso,
+            },
+        )
+
     websocket_api.async_register_command(hass, ws_get_snapshot)
     websocket_api.async_register_command(hass, ws_get_card_data)
     websocket_api.async_register_command(hass, ws_set_wifi)
@@ -331,6 +454,10 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_refresh_now)
     websocket_api.async_register_command(hass, ws_player_command)
     websocket_api.async_register_command(hass, ws_reboot_repeater)
+    websocket_api.async_register_command(hass, ws_wol)
+    websocket_api.async_register_command(hass, ws_set_host_block)
+    websocket_api.async_register_command(hass, ws_add_static_lease)
+    websocket_api.async_register_command(hass, ws_run_speedtest)
     domain_data["ws_registered"] = True
 
 
@@ -369,10 +496,35 @@ def _register_services(hass: HomeAssistant) -> None:
                 await coord.async_request_refresh()
                 return
 
+    async def handle_wake_on_lan(call: ServiceCall) -> None:
+        mac = str(call.data.get("mac") or "")
+        if not mac:
+            return
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.driver.async_wake_on_lan(mac)
+            return
+
+    async def handle_set_host_block(call: ServiceCall) -> None:
+        mac = str(call.data.get("mac") or "")
+        blocked = bool(call.data.get("blocked", True))
+        if not mac:
+            return
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.driver.async_set_host_blocked(mac, blocked)
+            await coord.async_request_refresh()
+            return
+
+    async def handle_run_speedtest(call: ServiceCall) -> None:
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.async_run_speedtest()
+
     hass.services.async_register(DOMAIN, SERVICE_REBOOT, handle_reboot)
     hass.services.async_register(DOMAIN, SERVICE_REFRESH, handle_refresh)
     hass.services.async_register(DOMAIN, SERVICE_SET_GUEST_WIFI, handle_guest_wifi)
     hass.services.async_register(DOMAIN, SERVICE_SEND_PLAYER_COMMAND, handle_send_player_command)
+    hass.services.async_register(DOMAIN, SERVICE_WAKE_ON_LAN, handle_wake_on_lan)
+    hass.services.async_register(DOMAIN, SERVICE_SET_HOST_BLOCK, handle_set_host_block)
+    hass.services.async_register(DOMAIN, SERVICE_RUN_SPEEDTEST, handle_run_speedtest)
     domain_data["services_registered"] = True
 
 

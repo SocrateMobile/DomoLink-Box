@@ -19,6 +19,8 @@ from custom_components.domolink_box.models import (
     BoxSnapshot,
     CallEntry,
     LanHost,
+    PortForwardRule,
+    StaticDhcpLease,
     TvPlayer,
     WanStatus,
     WifiRepeater,
@@ -107,6 +109,24 @@ def _sample_sensitive_snapshot() -> BoxSnapshot:
                 current_channel="SecretChannel",
             )
         ],
+        nat_rules=[
+            PortForwardRule(
+                id="1",
+                comment="SecretHomeLab",
+                protocol="tcp",
+                wan_port_start=8443,
+                wan_port_end=8443,
+                lan_ip="192.168.1.250",
+                lan_port=443,
+            )
+        ],
+        dhcp_leases=[
+            StaticDhcpLease(
+                mac="AA:AA:AA:BB:BB:BB",
+                ip="192.168.1.250",
+                hostname="SecretNAS",
+            )
+        ],
     )
 
 
@@ -133,6 +153,10 @@ def test_panel_and_websocket_commands_enforce_require_admin() -> None:
         "ws_refresh_now",
         "ws_player_command",
         "ws_reboot_repeater",
+        "ws_wol",
+        "ws_set_host_block",
+        "ws_add_static_lease",
+        "ws_run_speedtest",
     ):
         assert getattr(ws_cmds[admin_fn], "_ws_require_admin", False) is True, f"{admin_fn} missing @require_admin"
 
@@ -162,6 +186,10 @@ def test_no_pii_leaked_in_card_data_or_recorder_attributes() -> None:
         "Player TV Secret",
         "SecretTVApp",
         "SecretChannel",
+        "SecretHomeLab",
+        "192.168.1.250",
+        "AA:AA:AA:BB:BB:BB",
+        "SecretNAS",
     ]
 
     card_blob = json.dumps(snap.to_card_dict())

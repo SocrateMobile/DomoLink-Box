@@ -36,10 +36,18 @@ from .const import (
     CONF_TRACKED_MACS,
     CONF_USERNAME,
     CONF_USE_HTTPS,
+    CONF_WIFI_SCHEDULE_ENABLED,
+    CONF_WIFI_SCHEDULE_OFF_TIME,
+    CONF_WIFI_SCHEDULE_ON_TIME,
+    CONF_WIFI_SCHEDULE_TARGET,
     DEFAULT_ENABLE_SUBDEVICES,
     DEFAULT_ENABLE_TRACKERS,
     DEFAULT_HOSTS_BY_OP,
     DEFAULT_SCAN_INTERVAL,
+    DEFAULT_WIFI_SCHEDULE_ENABLED,
+    DEFAULT_WIFI_SCHEDULE_OFF_TIME,
+    DEFAULT_WIFI_SCHEDULE_ON_TIME,
+    DEFAULT_WIFI_SCHEDULE_TARGET,
     DOMAIN,
     FREEBOX_APP_ID,
     MAX_SCAN_INTERVAL,
@@ -389,6 +397,10 @@ class DomoLinkBoxOptionsFlow(config_entries.OptionsFlow):
         current_subdevices = bool(opts.get(CONF_ENABLE_SUBDEVICES, DEFAULT_ENABLE_SUBDEVICES))
         current_macs = list(opts.get(CONF_TRACKED_MACS) or [])
         current_remote_code = str(opts.get(CONF_FREEBOX_REMOTE_CODE) or "")
+        current_sched_on = bool(opts.get(CONF_WIFI_SCHEDULE_ENABLED, DEFAULT_WIFI_SCHEDULE_ENABLED))
+        current_sched_target = str(opts.get(CONF_WIFI_SCHEDULE_TARGET, DEFAULT_WIFI_SCHEDULE_TARGET))
+        current_sched_off_t = str(opts.get(CONF_WIFI_SCHEDULE_OFF_TIME, DEFAULT_WIFI_SCHEDULE_OFF_TIME))
+        current_sched_on_t = str(opts.get(CONF_WIFI_SCHEDULE_ON_TIME, DEFAULT_WIFI_SCHEDULE_ON_TIME))
         is_freebox = str(self.config_entry.data.get(CONF_OPERATOR) or "") == OP_FREEBOX
 
         # Collect known LAN hosts from live coordinator if loaded
@@ -425,6 +437,18 @@ class DomoLinkBoxOptionsFlow(config_entries.OptionsFlow):
                     mode=selector.SelectSelectorMode.DROPDOWN,
                 )
             ),
+            vol.Required(CONF_WIFI_SCHEDULE_ENABLED, default=current_sched_on): bool,
+            vol.Required(CONF_WIFI_SCHEDULE_TARGET, default=current_sched_target): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[
+                        selector.SelectOptionDict(value="guest", label="Wi-Fi Invité"),
+                        selector.SelectOptionDict(value="primary", label="Wi-Fi Principal"),
+                    ],
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Required(CONF_WIFI_SCHEDULE_OFF_TIME, default=current_sched_off_t): str,
+            vol.Required(CONF_WIFI_SCHEDULE_ON_TIME, default=current_sched_on_t): str,
         }
         if is_freebox:
             fields[vol.Optional(CONF_FREEBOX_REMOTE_CODE, default=current_remote_code)] = str

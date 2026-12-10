@@ -1,7 +1,7 @@
 """DataUpdateCoordinator for DomoLink Box."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 from typing import Any
 
@@ -20,16 +20,26 @@ from .const import (
     CONF_SCAN_INTERVAL,
     CONF_SERIAL,
     CONF_TRACKED_MACS,
+    CONF_WIFI_SCHEDULE_ENABLED,
+    CONF_WIFI_SCHEDULE_OFF_TIME,
+    CONF_WIFI_SCHEDULE_ON_TIME,
+    CONF_WIFI_SCHEDULE_TARGET,
     DEFAULT_ENABLE_SUBDEVICES,
     DEFAULT_ENABLE_TRACKERS,
     DEFAULT_SCAN_INTERVAL,
+    DEFAULT_WIFI_SCHEDULE_ENABLED,
+    DEFAULT_WIFI_SCHEDULE_OFF_TIME,
+    DEFAULT_WIFI_SCHEDULE_ON_TIME,
+    DEFAULT_WIFI_SCHEDULE_TARGET,
     DOMAIN,
     MAX_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
     SUPPORTED_OPERATORS,
 )
 from .drivers import BaseBoxDriver, BoxAuthError, BoxDriverError
-from .models import BoxSnapshot, TvPlayer, WifiRepeater
+from .models import BandwidthSample, BoxSnapshot, SpeedTestResult, TvPlayer, WifiRepeater
+from .network_tools import async_run_wan_probe
+from .wifi_scheduler import is_in_quiet_window
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,6 +55,9 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
     ) -> None:
         self.entry = entry
         self.driver = driver
+        self._history: list[BandwidthSample] = []
+        self._last_speedtest: SpeedTestResult | None = None
+        self._last_schedule_quiet: bool | None = None
         interval = self._compute_interval(entry)
         super().__init__(
             hass,
@@ -144,13 +157,58 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             return {str(m).strip().upper() for m in raw if str(m).strip()}
         return set()
 
+    async def async_run_speedtest(self) -> SpeedTestResult:
+        """Run on-demand bounded WAN latency/throughput probe and refresh snapshot."""
+        res = await async_run_wan_probe(self.driver._session)
+        self._last_speedtest = res
+        if self.data is not None:
+            self.data.last_speedtest = res
+            self.async_set_updated_data(self.data)
+        return res
+
+    async def _evaluate_wifi_schedule(self, snap: BoxSnapshot) -> None:
+        """Apply Wi-Fi Night/Eco schedule transitions without repeated API calls."""
+        opts = self.entry.options or {}
+        if not bool(opts.get(CONF_WIFI_SCHEDULE_ENABLED, DEFAULT_WIFI_SCHEDULE_ENABLED)):
+            self._last_schedule_quiet = None
+            return
+        target = str(opts.get(CONF_WIFI_SCHEDULE_TARGET, DEFAULT_WIFI_SCHEDULE_TARGET))
+        off_t = str(opts.get(CONF_WIFI_SCHEDULE_OFF_TIME, DEFAULT_WIFI_SCHEDULE_OFF_TIME))
+        on_t = str(opts.get(CONF_WIFI_SCHEDULE_ON_TIME, DEFAULT_WIFI_SCHEDULE_ON_TIME))
+        now_hhmm = datetime.now().strftime("%H:%M")
+        in_quiet = is_in_quiet_window(now_hhmm, off_t, on_t)
+        if self._last_schedule_quiet is None:
+            self._last_schedule_quiet = in_quiet
+            return
+        if in_quiet != self._last_schedule_quiet:
+            self._last_schedule_quiet = in_quiet
+            guest = target != "primary"
+            try:
+                await self.driver.async_set_wifi(enabled=not in_quiet, guest=guest)
+            except Exception as err:
+                _LOGGER.debug("Wi-Fi scheduler transition failed: %s", err)
+
     async def _async_update_data(self) -> BoxSnapshot:
         """Fetch latest router state from local driver."""
         try:
-            return await self.driver.async_fetch_snapshot()
+            snap = await self.driver.async_fetch_snapshot()
         except BoxAuthError as err:
             raise ConfigEntryAuthFailed(f"Authentication failed on {self.operator}: {err}") from err
         except BoxDriverError as err:
             raise UpdateFailed(f"Communication error with {self.operator}: {err}") from err
         except Exception as err:
             raise UpdateFailed(f"Unexpected error polling {self.operator}: {err}") from err
+
+        self._history.append(
+            BandwidthSample(
+                ts_iso=snap.last_update_utc,
+                down_kbps=snap.wan.rate_down_kbps,
+                up_kbps=snap.wan.rate_up_kbps,
+            )
+        )
+        if len(self._history) > 240:
+            self._history = self._history[-240:]
+        snap.history = list(self._history)
+        snap.last_speedtest = self._last_speedtest
+        await self._evaluate_wifi_schedule(snap)
+        return snap
