@@ -237,7 +237,7 @@ class FreeboxDriver(BaseBoxDriver):
 
         if not data.get("success", False):
             code = str(data.get("error_code") or "")
-            if code in ("auth_required", "invalid_token", "insufficient_rights"):
+            if code in ("auth_required", "invalid_token"):
                 if code == "auth_required" and require_auth and retry_auth:
                     self.session_token = None
                     await self.async_authenticate()
@@ -249,6 +249,10 @@ class FreeboxDriver(BaseBoxDriver):
                         retry_auth=False,
                     )
                 raise BoxAuthError(f"Freebox auth error ({code}): {data.get('msg')}")
+            if code == "insufficient_rights":
+                raise BoxDriverError(
+                    f"Freebox insufficient rights on {path}: {data.get('msg')}"
+                )
             raise BoxDriverError(f"Freebox API error on {path} ({code}): {data.get('msg')}")
 
         return data

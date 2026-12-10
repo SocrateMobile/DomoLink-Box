@@ -145,3 +145,28 @@ def test_freebox_https_local_ip_disables_ssl_and_dns_failure_raises_box_dns_erro
                 api_version="v11",
             )
         )
+
+
+def test_freebox_insufficient_rights_on_optional_endpoints_does_not_fail_auth() -> None:
+    """Verify freshly paired Freebox apps with default rights don't fail with BoxAuthError."""
+
+    def handler(method: str, url: str, kwargs: dict) -> FakeHttpResponse:
+        if url.endswith("/login/"):
+            return FakeHttpResponse(200, {"success": True, "result": {"challenge": "ch1"}})
+        if url.endswith("/login/session/"):
+            return FakeHttpResponse(200, {"success": True, "result": {"session_token": "s1"}})
+        if url.endswith("/connection/"):
+            return FakeHttpResponse(200, {"success": True, "result": {"state": "up", "media": "ftth"}})
+        if url.endswith("/system/"):
+            return FakeHttpResponse(200, {"success": True, "result": {"board_name": "fbx9", "serial": "FBX9"}})
+        return FakeHttpResponse(
+            200,
+            {"success": False, "error_code": "insufficient_rights", "msg": "Permission denied"},
+        )
+
+    drv = FreeboxDriver(FakeClientSession(handler), app_token="tok_default")  # type: ignore[arg-type]
+    snap = asyncio.run(drv.async_fetch_snapshot())
+    assert snap.device.model_name == "fbx9"
+    assert snap.wan.connected is True
+    assert snap.calls == []
+    assert snap.players == []
