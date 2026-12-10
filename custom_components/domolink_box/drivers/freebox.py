@@ -29,6 +29,7 @@ from ..models import (
     RemoteCommand,
     RepeaterLinkType,
     StaticDhcpLease,
+    StorageDisk,
     TvPlayer,
     WanStatus,
     WifiRepeater,
@@ -287,6 +288,8 @@ class FreeboxDriver(BaseBoxDriver):
             nat_raw,
             dhcp_raw,
             parental_raw,
+            disks_raw,
+            parts_raw,
         ) = await asyncio.gather(
             self._raw_request("GET", "connection/"),
             self._raw_request("GET", "system/"),
@@ -302,6 +305,8 @@ class FreeboxDriver(BaseBoxDriver):
             self._optional_get("fw/redir/"),
             self._optional_get("dhcp/static_lease/"),
             self._optional_get("parental/filter/"),
+            self._optional_get("storage/disk/"),
+            self._optional_get("storage/partition/"),
         )
 
         conn = conn_resp.get("result") or {}
@@ -772,6 +777,36 @@ class FreeboxDriver(BaseBoxDriver):
             if host_obj.mac in blocked_macs:
                 host_obj.blocked = True
 
+        # Storage disks & partitions
+        used_by_disk: dict[str, int] = {}
+        if isinstance(parts_raw, list):
+            for pt in parts_raw:
+                if isinstance(pt, dict):
+                    did = str(pt.get("disk_id") or "")
+                    used_by_disk[did] = used_by_disk.get(did, 0) + safe_int(pt.get("used_bytes"))
+
+        disks: list[StorageDisk] = []
+        if isinstance(disks_raw, list):
+            for dk in disks_raw:
+                if not isinstance(dk, dict):
+                    continue
+                did = str(dk.get("id") or "")
+                dtype_raw = str(dk.get("type") or "internal").lower()
+                dtype = "nvme" if "nvme" in dtype_raw else ("usb" if "usb" in dtype_raw else "internal")
+                temp_v = safe_float(dk.get("temp"), -999.0)
+                disks.append(
+                    StorageDisk(
+                        id=did or str(dk.get("model") or "disk"),
+                        name=str(dk.get("model") or dk.get("type") or "Disque Freebox"),
+                        model=str(dk.get("model") or "Disque Freebox"),
+                        disk_type=dtype,
+                        total_bytes=safe_int(dk.get("total_bytes")),
+                        used_bytes=used_by_disk.get(did, 0),
+                        temp_c=round(temp_v, 1) if temp_v > -50 else None,
+                        state=str(dk.get("state") or "active"),
+                    )
+                )
+
         capabilities = BoxCapabilities(
             supports_wifi_toggle=True,
             supports_guest_wifi=isinstance(custom_keys, list),
@@ -793,6 +828,10 @@ class FreeboxDriver(BaseBoxDriver):
             supports_nat_rules=isinstance(nat_raw, list),
             supports_dhcp_static=isinstance(dhcp_raw, list),
             supports_wifi_schedule=True,
+            supports_nat_write=isinstance(nat_raw, list),
+            supports_dhcp_write=isinstance(dhcp_raw, list),
+            supports_storage=bool(disks),
+            supports_host_rename_native=True,
         )
 
         return BoxSnapshot(
@@ -807,6 +846,7 @@ class FreeboxDriver(BaseBoxDriver):
             line_diag=line_diag,
             nat_rules=nat_rules,
             dhcp_leases=dhcp_leases,
+            disks=disks,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
@@ -925,3 +965,45 @@ class FreeboxDriver(BaseBoxDriver):
             "dhcp/static_lease/",
             json_body={"mac": mac.strip().upper(), "ip": ip.strip(), "comment": comment},
         )
+
+    async def async_delete_static_lease(self, mac: str) -> None:
+        """Delete a static DHCP reservation on Freebox OS."""
+        await self._raw_request("DELETE", f"dhcp/static_lease/{mac.strip().upper()}")
+
+    async def async_rename_host(self, mac: str, new_name: str) -> None:
+        """Rename a LAN host on Freebox OS."""
+        host_id = f"ether-{mac.strip().lower()}"
+        await self._raw_request(
+            "PUT",
+            f"lan/browser/pub/{host_id}",
+            json_body={"primary_name": new_name.strip()},
+        )
+
+    async def async_add_nat_rule(
+        self,
+        *,
+        comment: str,
+        protocol: str,
+        wan_port_start: int,
+        wan_port_end: int,
+        lan_ip: str,
+        lan_port: int,
+    ) -> None:
+        """Create a NAT port forwarding rule on Freebox OS."""
+        await self._raw_request(
+            "POST",
+            "fw/redir/",
+            json_body={
+                "enabled": True,
+                "comment": comment,
+                "ip_proto": protocol.lower(),
+                "wan_port_start": int(wan_port_start),
+                "wan_port_end": int(wan_port_end or wan_port_start),
+                "lan_ip": lan_ip.strip(),
+                "lan_port": int(lan_port),
+            },
+        )
+
+    async def async_delete_nat_rule(self, rule_id: str) -> None:
+        """Delete a NAT port forwarding rule on Freebox OS."""
+        await self._raw_request("DELETE", f"fw/redir/{rule_id}")

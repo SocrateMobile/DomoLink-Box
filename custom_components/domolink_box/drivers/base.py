@@ -192,6 +192,39 @@ class BaseBoxDriver(ABC):
             f"Static DHCP reservation is not supported on {self.operator}"
         )
 
+    async def async_delete_static_lease(self, mac: str) -> None:
+        """Delete a static DHCP reservation (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"Static DHCP deletion is not supported on {self.operator}"
+        )
+
+    async def async_rename_host(self, mac: str, new_name: str) -> None:
+        """Rename a LAN host natively on the ISP router (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"Native host rename is not supported on {self.operator}"
+        )
+
+    async def async_add_nat_rule(
+        self,
+        *,
+        comment: str,
+        protocol: str,
+        wan_port_start: int,
+        wan_port_end: int,
+        lan_ip: str,
+        lan_port: int,
+    ) -> None:
+        """Create a NAT port forwarding rule (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"NAT rule creation is not supported on {self.operator}"
+        )
+
+    async def async_delete_nat_rule(self, rule_id: str) -> None:
+        """Delete a NAT port forwarding rule (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"NAT rule deletion is not supported on {self.operator}"
+        )
+
     async def async_close(self) -> None:
         """Clean up driver-owned resources if any."""
         return None

@@ -9,6 +9,8 @@ OperatorType = Literal["freebox", "livebox", "bbox", "sfr"]
 CallDirection = Literal["missed", "incoming", "outgoing"]
 RepeaterLinkType = Literal["ethernet", "wifi", "freeplug", "unknown"]
 PlayerPowerState = Literal["on", "standby", "off", "unknown"]
+AuditSeverity = Literal["warning", "info"]
+AuditCategory = Literal["weak_wifi", "slow_ethernet", "offline_repeater", "high_temp", "unknown_device"]
 RemoteCommand = Literal[
     "power",
     "ok",
@@ -63,6 +65,10 @@ class BoxCapabilities:
     supports_nat_rules: bool = False
     supports_dhcp_static: bool = False
     supports_wifi_schedule: bool = True
+    supports_nat_write: bool = False
+    supports_dhcp_write: bool = False
+    supports_storage: bool = False
+    supports_host_rename_native: bool = False
 
 
 @dataclass(slots=True)
@@ -125,6 +131,8 @@ class LanHost:
     parent_node_id: str | None = None
     parent_node_name: str | None = None
     blocked: bool = False
+    custom_tag: str | None = None
+    is_new_unknown: bool = False
 
 
 @dataclass(slots=True)
@@ -236,6 +244,39 @@ class SpeedTestResult:
 
 
 @dataclass(slots=True)
+class NetworkAuditIssue:
+    """Single actionable network health finding."""
+
+    category: AuditCategory
+    severity: AuditSeverity
+    title: str
+    detail: str
+    recommendation: str
+    target_mac: str | None = None
+    target_name: str | None = None
+
+
+@dataclass(slots=True)
+class StorageDisk:
+    """Normalized internal, USB, NVMe, or RAID storage volume on the router."""
+
+    id: str
+    name: str
+    model: str = "Disque Box"
+    disk_type: str = "internal"
+    total_bytes: int = 0
+    used_bytes: int = 0
+    temp_c: float | None = None
+    state: str = "active"
+
+    @property
+    def used_percent(self) -> float | None:
+        if self.total_bytes <= 0:
+            return None
+        return round((self.used_bytes / self.total_bytes) * 100.0, 1)
+
+
+@dataclass(slots=True)
 class BoxSnapshot:
     """Complete normalized snapshot of one ISP router."""
 
@@ -250,6 +291,9 @@ class BoxSnapshot:
     line_diag: LineDiagnostics = field(default_factory=LineDiagnostics)
     nat_rules: list[PortForwardRule] = field(default_factory=list)
     dhcp_leases: list[StaticDhcpLease] = field(default_factory=list)
+    disks: list[StorageDisk] = field(default_factory=list)
+    audit_score: int = 100
+    audit_issues: list[NetworkAuditIssue] = field(default_factory=list)
     history: list[BandwidthSample] = field(default_factory=list)
     last_speedtest: SpeedTestResult | None = None
     last_update_utc: str = field(default_factory=utc_now_iso)
@@ -311,6 +355,17 @@ class BoxSnapshot:
         """Return True if at least one known Wi-Fi repeater is offline."""
         return any(not r.online for r in self.repeaters)
 
+    @property
+    def unknown_devices_count(self) -> int:
+        """Count newly discovered unacknowledged LAN devices."""
+        return sum(1 for h in self.hosts if h.is_new_unknown)
+
+    @property
+    def max_storage_used_percent(self) -> float | None:
+        """Return highest disk usage percentage across router storage volumes."""
+        vals = [d.used_percent for d in self.disks if d.used_percent is not None]
+        return max(vals) if vals else None
+
     def to_admin_dict(self) -> dict[str, Any]:
         """Serialize full snapshot for admin-only WebSocket endpoint."""
         return asdict(self)
@@ -361,6 +416,10 @@ class BoxSnapshot:
                 "dsl_noise_down_db": self.line_diag.dsl_noise_down_db,
             },
             "has_offline_repeater": self.has_offline_repeater,
+            "audit_score": self.audit_score,
+            "audit_issues_count": len(self.audit_issues),
+            "unknown_devices_count": self.unknown_devices_count,
+            "storage_used_percent": self.max_storage_used_percent,
             "last_speedtest": (
                 {
                     "latency_ms": self.last_speedtest.latency_ms,

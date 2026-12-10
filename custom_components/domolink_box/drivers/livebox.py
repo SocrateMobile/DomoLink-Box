@@ -23,6 +23,7 @@ from ..models import (
     RemoteCommand,
     RepeaterLinkType,
     StaticDhcpLease,
+    StorageDisk,
     TvPlayer,
     WanStatus,
     WifiRepeater,
@@ -266,6 +267,7 @@ class LiveboxDriver(BaseBoxDriver):
             self._optional_ws("NeMo.Intf.veip0", "getMIBs", {"mibs": "gpon"}),
             self._optional_ws("Firewall", "getPortForwarding"),
             self._optional_ws("DHCPv4.Server.Pool.default", "getStaticLeases"),
+            self._optional_ws("StorageService", "getPhysicalMediums"),
         ]
         if need_topology:
             coros.append(
@@ -285,9 +287,10 @@ class LiveboxDriver(BaseBoxDriver):
             gpon_res,
             nat_res,
             dhcp_res,
-        ) = results[:11]
-        if need_topology and len(results) > 11 and results[11]:
-            self._cached_topology = results[11]
+            storage_res,
+        ) = results[:12]
+        if need_topology and len(results) > 12 and results[12]:
+            self._cached_topology = results[12]
             self._last_topology_ts = now
 
         dev_st = dev_res.get("status") if isinstance(dev_res.get("status"), dict) else {}
@@ -561,6 +564,23 @@ class LiveboxDriver(BaseBoxDriver):
                         )
                     )
 
+        disks: list[StorageDisk] = []
+        raw_stor = storage_res.get("status") if isinstance(storage_res, dict) else None
+        if isinstance(raw_stor, list):
+            for dk in raw_stor:
+                if isinstance(dk, dict):
+                    disks.append(
+                        StorageDisk(
+                            id=str(dk.get("Id") or dk.get("Name") or "usb"),
+                            name=str(dk.get("Name") or "Disque Livebox"),
+                            model=str(dk.get("Model") or "USB"),
+                            disk_type="usb",
+                            total_bytes=safe_int(dk.get("Capacity")) * 1024 * 1024,
+                            used_bytes=safe_int(dk.get("UsedSpace")) * 1024 * 1024,
+                            state=str(dk.get("Status") or "active").lower(),
+                        )
+                    )
+
         capabilities = BoxCapabilities(
             supports_wifi_toggle=True,
             supports_guest_wifi=bool(guest_st),
@@ -579,6 +599,9 @@ class LiveboxDriver(BaseBoxDriver):
             supports_nat_rules=bool(nat_rules),
             supports_dhcp_static=bool(dhcp_leases),
             supports_wifi_schedule=True,
+            supports_nat_write=True,
+            supports_storage=bool(disks),
+            supports_host_rename_native=True,
         )
 
         return BoxSnapshot(
@@ -593,6 +616,7 @@ class LiveboxDriver(BaseBoxDriver):
             line_diag=line_diag,
             nat_rules=nat_rules,
             dhcp_leases=dhcp_leases,
+            disks=disks,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
@@ -637,3 +661,41 @@ class LiveboxDriver(BaseBoxDriver):
             "overrideSchedule",
             {"type": "ToD", "ID": mac_up, "override": "Disable" if blocked else "Enable"},
         )
+
+    async def async_rename_host(self, mac: str, new_name: str) -> None:
+        """Rename a LAN device on Livebox."""
+        await self._ws_call(
+            f"Devices.Device.{mac.strip().upper()}",
+            "setName",
+            {"name": new_name.strip(), "source": "webui"},
+        )
+
+    async def async_add_nat_rule(
+        self,
+        *,
+        comment: str,
+        protocol: str,
+        wan_port_start: int,
+        wan_port_end: int,
+        lan_ip: str,
+        lan_port: int,
+    ) -> None:
+        """Create a NAT port forwarding rule on Livebox."""
+        await self._ws_call(
+            "Firewall",
+            "setPortForwarding",
+            {
+                "id": comment,
+                "description": comment,
+                "protocol": protocol.upper(),
+                "externalPort": str(wan_port_start),
+                "internalPort": str(lan_port),
+                "destinationIPAddress": lan_ip.strip(),
+                "enable": True,
+                "persistent": True,
+            },
+        )
+
+    async def async_delete_nat_rule(self, rule_id: str) -> None:
+        """Delete a NAT port forwarding rule on Livebox."""
+        await self._ws_call("Firewall", "deletePortForwarding", {"id": rule_id})

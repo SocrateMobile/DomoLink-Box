@@ -29,7 +29,11 @@ from .const import (
     SERVICE_SET_HOST_BLOCK,
     SERVICE_WAKE_ON_LAN,
     VERSION,
+    WS_ACK_DEVICE,
+    WS_ADD_NAT_RULE,
     WS_ADD_STATIC_LEASE,
+    WS_DELETE_NAT_RULE,
+    WS_DELETE_STATIC_LEASE,
     WS_GET_CARD_DATA,
     WS_GET_SNAPSHOT,
     WS_PLAYER_COMMAND,
@@ -37,6 +41,7 @@ from .const import (
     WS_REBOOT_REPEATER,
     WS_REFRESH_NOW,
     WS_RUN_SPEEDTEST,
+    WS_SET_HOST_ALIAS,
     WS_SET_HOST_BLOCK,
     WS_SET_LED,
     WS_SET_WIFI,
@@ -446,6 +451,142 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
             },
         )
 
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_ACK_DEVICE,
+            vol.Optional("entry_id"): str,
+            vol.Required("mac"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_ack_device(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        await coords[0][1].async_ack_device(str(msg["mac"]))
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SET_HOST_ALIAS,
+            vol.Optional("entry_id"): str,
+            vol.Required("mac"): str,
+            vol.Optional("name", default=""): str,
+            vol.Optional("tag", default=""): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_host_alias(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        await coords[0][1].async_set_host_alias(
+            str(msg["mac"]), str(msg.get("name") or ""), str(msg.get("tag") or "")
+        )
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_ADD_NAT_RULE,
+            vol.Optional("entry_id"): str,
+            vol.Required("comment"): str,
+            vol.Required("protocol"): str,
+            vol.Required("wan_port_start"): int,
+            vol.Optional("wan_port_end"): int,
+            vol.Required("lan_ip"): str,
+            vol.Required("lan_port"): int,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_add_nat_rule(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].driver.async_add_nat_rule(
+                comment=str(msg["comment"]),
+                protocol=str(msg["protocol"]),
+                wan_port_start=int(msg["wan_port_start"]),
+                wan_port_end=int(msg.get("wan_port_end") or msg["wan_port_start"]),
+                lan_ip=str(msg["lan_ip"]),
+                lan_port=int(msg["lan_port"]),
+            )
+            await coords[0][1].async_request_refresh()
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_DELETE_NAT_RULE,
+            vol.Optional("entry_id"): str,
+            vol.Required("rule_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_delete_nat_rule(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].driver.async_delete_nat_rule(str(msg["rule_id"]))
+            await coords[0][1].async_request_refresh()
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_DELETE_STATIC_LEASE,
+            vol.Optional("entry_id"): str,
+            vol.Required("mac"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_delete_static_lease(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].driver.async_delete_static_lease(str(msg["mac"]))
+            await coords[0][1].async_request_refresh()
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
     websocket_api.async_register_command(hass, ws_get_snapshot)
     websocket_api.async_register_command(hass, ws_get_card_data)
     websocket_api.async_register_command(hass, ws_set_wifi)
@@ -458,6 +599,11 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_set_host_block)
     websocket_api.async_register_command(hass, ws_add_static_lease)
     websocket_api.async_register_command(hass, ws_run_speedtest)
+    websocket_api.async_register_command(hass, ws_ack_device)
+    websocket_api.async_register_command(hass, ws_set_host_alias)
+    websocket_api.async_register_command(hass, ws_add_nat_rule)
+    websocket_api.async_register_command(hass, ws_delete_nat_rule)
+    websocket_api.async_register_command(hass, ws_delete_static_lease)
     domain_data["ws_registered"] = True
 
 

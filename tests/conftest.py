@@ -144,6 +144,9 @@ def _install_ha_stubs_if_missing() -> None:
         async def async_config_entry_first_refresh(self) -> None:
             self.data = await self._async_update_data()
 
+        def async_set_updated_data(self, data: Any) -> None:
+            self.data = data
+
         def async_add_listener(self, fn: Any) -> Any:
             return lambda: None
 

@@ -157,6 +157,11 @@ def test_panel_and_websocket_commands_enforce_require_admin() -> None:
         "ws_set_host_block",
         "ws_add_static_lease",
         "ws_run_speedtest",
+        "ws_ack_device",
+        "ws_set_host_alias",
+        "ws_add_nat_rule",
+        "ws_delete_nat_rule",
+        "ws_delete_static_lease",
     ):
         assert getattr(ws_cmds[admin_fn], "_ws_require_admin", False) is True, f"{admin_fn} missing @require_admin"
 

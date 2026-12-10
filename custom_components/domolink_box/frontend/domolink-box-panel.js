@@ -120,8 +120,38 @@ function _renderBandwidthSparkline(history, accent) {
   `;
 }
 
+const TAG_ICONS = {
+  camera: "📷",
+  nas: "🗄️",
+  server: "🖥️",
+  iot: "🔌",
+  tv: "📺",
+  console: "🎮",
+  phone: "📱",
+  pc: "💻",
+  other: "🏷️",
+};
+
+function _renderTagBadge(tag) {
+  if (!tag) return "";
+  const icon = TAG_ICONS[String(tag).toLowerCase()] || "🏷️";
+  return `<span class="badge-link" title="${_escapeHtml(tag)}">${icon} ${_escapeHtml(tag)}</span>`;
+}
+
+function _formatBytesGb(bytes) {
+  const b = Number(bytes) || 0;
+  if (!b) return "0 Go";
+  if (b >= 1024 ** 4) return `${(b / 1024 ** 4).toFixed(2)} To`;
+  return `${(b / 1024 ** 3).toFixed(1)} Go`;
+}
+
 function _renderHostActions(h, caps) {
   const btns = [];
+  if (h.mac) {
+    btns.push(
+      `<button class="remote-btn btn-edit-alias" data-mac="${_escapeHtml(h.mac)}" data-name="${_escapeHtml(h.hostname || "")}" data-tag="${_escapeHtml(h.custom_tag || "")}" title="Renommer / Taguer">✏️</button>`
+    );
+  }
   if (h.mac && (!h.active || h.connection_type === "ethernet")) {
     btns.push(
       `<button class="remote-btn btn-wol" data-mac="${_escapeHtml(h.mac)}" title="Envoyer Wake-on-LAN">⚡ WoL</button>`
@@ -293,6 +323,8 @@ class DomoLinkBoxPanel extends HTMLElement {
     this._hostFilter = "online";
     this._meshShowAll = false;
     this._showRebootConfirm = false;
+    this._showNatForm = false;
+    this._aliasModal = null;
     this._nodeModal = null;
     this._modalShowOffline = false;
     this._busy = false;
@@ -509,6 +541,10 @@ class DomoLinkBoxPanel extends HTMLElement {
     const dhcpLeases = Array.isArray(box.dhcp_leases) ? box.dhcp_leases : [];
     const history = Array.isArray(box.history) ? box.history : [];
     const speedtest = box.last_speedtest || null;
+    const disks = Array.isArray(box.disks) ? box.disks : [];
+    const auditScore = Number(box.audit_score ?? 100);
+    const auditIssues = Array.isArray(box.audit_issues) ? box.audit_issues : [];
+    const unknownHosts = hosts.filter((h) => h.is_new_unknown);
     const onlineHosts = hosts.filter((h) => h.active).length;
     const directWifiHosts = hosts.filter(
       (h) => h.active && h.connection_type === "wifi" && (!h.parent_node_id || h.parent_node_id === "gateway")
@@ -618,6 +654,52 @@ class DomoLinkBoxPanel extends HTMLElement {
             </div>
           </div>
         </div>
+        <div class="grid" style="margin-top:16px;">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <div class="kpi-label">Audit Santé Réseau</div>
+              <strong style="font-size:20px;color:${auditScore >= 85 ? "#34d399" : (auditScore >= 60 ? "#fbbf24" : "#f87171")}">${_escapeHtml(auditScore)} / 100</strong>
+            </div>
+            ${
+              auditIssues.length === 0
+                ? '<div class="kpi-meta" style="color:#34d399;">● Aucun problème détecté sur le réseau local.</div>'
+                : `<div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;max-height:180px;overflow-y:auto;">
+                    ${auditIssues
+                      .slice(0, 8)
+                      .map(
+                        (iss) => `<div style="padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);border-left:3px solid ${iss.severity === "warning" ? "#fbbf24" : "#38bdf8"};">
+                          <div style="font-size:12px;font-weight:600;">${_escapeHtml(iss.title)}</div>
+                          <div class="sub">${_escapeHtml(iss.recommendation)}</div>
+                        </div>`
+                      )
+                      .join("")}
+                  </div>`
+            }
+          </div>
+          ${
+            disks.length > 0
+              ? `<div class="card">
+                  <div class="kpi-label">Stockage & Disques Box (${disks.length})</div>
+                  <div style="margin-top:10px;display:flex;flex-direction:column;gap:10px;">
+                    ${disks
+                      .map((dk) => {
+                        const pct = dk.total_bytes > 0 ? Math.min(100, Math.round((dk.used_bytes / dk.total_bytes) * 100)) : 0;
+                        return `<div>
+                          <div style="display:flex;justify-content:space-between;font-size:13px;">
+                            <strong>${_escapeHtml(dk.name)}</strong>
+                            <span>${_escapeHtml(_formatBytesGb(dk.used_bytes))} / ${_escapeHtml(_formatBytesGb(dk.total_bytes))}${dk.temp_c !== null && dk.temp_c !== undefined ? ` • ${_escapeHtml(dk.temp_c)}°C` : ""}</span>
+                          </div>
+                          <div style="height:6px;border-radius:999px;background:rgba(255,255,255,0.08);margin-top:5px;overflow:hidden;">
+                            <div style="height:100%;width:${pct}%;background:${pct > 90 ? "#f87171" : "var(--accent)"};"></div>
+                          </div>
+                        </div>`;
+                      })
+                      .join("")}
+                  </div>
+                </div>`
+              : ""
+          }
+        </div>
       `;
     } else if (this._activeTab === "hosts") {
       const q = this._hostSearch.trim().toLowerCase();
@@ -690,7 +772,7 @@ class DomoLinkBoxPanel extends HTMLElement {
                       .map(
                         (h) => `<tr>
                           <td>${h.active ? '<span class="pill-ok">● Actif</span>' : '<span style="color:#6e7681">○ Inactif</span>'}${h.blocked ? '<div class="pill-ko" style="font-size:11px;">Bloqué</div>' : ""}</td>
-                          <td><strong>${_escapeHtml(h.hostname)}</strong>${h.vendor ? `<div class="sub">${_escapeHtml(h.vendor)}</div>` : ""}</td>
+                          <td><strong>${_escapeHtml(h.hostname)}</strong>${_renderTagBadge(h.custom_tag)}${h.is_new_unknown ? '<span class="badge-link" style="color:#fbbf24;">NOUVEAU</span>' : ""}${h.vendor ? `<div class="sub">${_escapeHtml(h.vendor)}</div>` : ""}</td>
                           <td>${_renderConnBadge(h)}</td>
                           <td>${_renderWifiQuality(h.rssi_dbm)}</td>
                           <td>${_escapeHtml(h.parent_node_name || (h.parent_node_id && h.parent_node_id !== "gateway" ? h.parent_node_id : dev.model_name || "Box"))}</td>
@@ -895,13 +977,32 @@ class DomoLinkBoxPanel extends HTMLElement {
     } else if (this._activeTab === "network") {
       tabContent = `
         <div class="card" style="margin-bottom:16px;">
-          <strong>Redirections de ports (NAT / PAT) (${natRules.length})</strong>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <strong>Redirections de ports (NAT / PAT) (${natRules.length})</strong>
+            ${
+              caps.supports_nat_write
+                ? `<button id="btn-toggle-nat-form">${this._showNatForm ? "Annuler" : "+ Ajouter une règle NAT"}</button>`
+                : ""
+            }
+          </div>
+          ${
+            this._showNatForm
+              ? `<div style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(255,255,255,0.04);display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                  <input type="search" id="nat-comment" placeholder="Nom (ex: Home Assistant)" style="min-width:160px;" />
+                  <select id="nat-proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select>
+                  <input type="search" id="nat-wan-port" placeholder="Port WAN" style="width:95px;" />
+                  <input type="search" id="nat-lan-ip" placeholder="IP LAN (ex: 192.168.1.10)" style="min-width:155px;" />
+                  <input type="search" id="nat-lan-port" placeholder="Port LAN" style="width:95px;" />
+                  <button class="primary" id="btn-save-nat-rule">Créer</button>
+                </div>`
+              : ""
+          }
           <table>
-            <thead><tr><th>État</th><th>Règle</th><th>Protocole</th><th>Port WAN</th><th>Cible LAN</th></tr></thead>
+            <thead><tr><th>État</th><th>Règle</th><th>Protocole</th><th>Port WAN</th><th>Cible LAN</th>${caps.supports_nat_write ? "<th></th>" : ""}</tr></thead>
             <tbody>
               ${
                 natRules.length === 0
-                  ? '<tr><td colspan="5" style="color:#8b949e;">Aucune règle NAT exposée ou configurée.</td></tr>'
+                  ? `<tr><td colspan="${caps.supports_nat_write ? 6 : 5}" style="color:#8b949e;">Aucune règle NAT exposée ou configurée.</td></tr>`
                   : natRules
                       .map(
                         (nr) => `<tr>
@@ -910,6 +1011,11 @@ class DomoLinkBoxPanel extends HTMLElement {
                           <td><code>${_escapeHtml(String(nr.protocol || "tcp").toUpperCase())}</code></td>
                           <td><code>${_escapeHtml(nr.wan_port_start)}${nr.wan_port_end && nr.wan_port_end !== nr.wan_port_start ? `-${_escapeHtml(nr.wan_port_end)}` : ""}</code></td>
                           <td><code>${_escapeHtml(nr.lan_ip)}:${_escapeHtml(nr.lan_port)}</code></td>
+                          ${
+                            caps.supports_nat_write
+                              ? `<td><button class="remote-btn danger btn-del-nat" data-id="${_escapeHtml(nr.id)}" title="Supprimer">🗑</button></td>`
+                              : ""
+                          }
                         </tr>`
                       )
                       .join("")
@@ -920,17 +1026,22 @@ class DomoLinkBoxPanel extends HTMLElement {
         <div class="card">
           <strong>Baux DHCP statiques (${dhcpLeases.length})</strong>
           <table>
-            <thead><tr><th>Nom / Commentaire</th><th>Adresse IPv4</th><th>Adresse MAC</th></tr></thead>
+            <thead><tr><th>Nom / Commentaire</th><th>Adresse IPv4</th><th>Adresse MAC</th>${caps.supports_dhcp_write ? "<th></th>" : ""}</tr></thead>
             <tbody>
               ${
                 dhcpLeases.length === 0
-                  ? '<tr><td colspan="3" style="color:#8b949e;">Aucun bail DHCP statique exposé ou configuré.</td></tr>'
+                  ? `<tr><td colspan="${caps.supports_dhcp_write ? 4 : 3}" style="color:#8b949e;">Aucun bail DHCP statique exposé ou configuré.</td></tr>`
                   : dhcpLeases
                       .map(
                         (dl) => `<tr>
                           <td><strong>${_escapeHtml(dl.hostname || dl.comment || "Équipement")}</strong></td>
                           <td><code>${_escapeHtml(dl.ip)}</code></td>
                           <td><code>${_escapeHtml(dl.mac)}</code></td>
+                          ${
+                            caps.supports_dhcp_write
+                              ? `<td><button class="remote-btn danger btn-del-dhcp" data-mac="${_escapeHtml(dl.mac)}" title="Supprimer">🗑</button></td>`
+                              : ""
+                          }
                         </tr>`
                       )
                       .join("")
@@ -957,6 +1068,25 @@ class DomoLinkBoxPanel extends HTMLElement {
             <button id="btn-refresh">↻ Actualiser</button>
           </div>
         </div>
+
+        ${
+          unknownHosts.length > 0
+            ? `<div class="card" style="margin-top:14px;border-color:#fbbf24;background:rgba(251,191,36,0.08);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                  <div>
+                    <strong style="color:#fbbf24;">⚠ ${unknownHosts.length} nouvel(s) appareil(s) inconnu(s) détecté(s) sur le réseau</strong>
+                    <div class="sub" style="margin-top:4px;">
+                      ${unknownHosts
+                        .slice(0, 4)
+                        .map((uh) => `${_escapeHtml(uh.hostname)} (${_escapeHtml(uh.mac)})`)
+                        .join(" • ")}
+                    </div>
+                  </div>
+                  <button class="primary" id="btn-ack-all-devices">✓ Tout approuver</button>
+                </div>
+              </div>`
+            : ""
+        }
 
         <div class="tabs">
           <button class="tab ${this._activeTab === "overview" ? "active" : ""}" data-tab="overview">Vue d'ensemble</button>
@@ -1022,7 +1152,7 @@ class DomoLinkBoxPanel extends HTMLElement {
                               .map(
                                 (h) => `<tr>
                                   <td>${h.active ? '<span class="pill-ok">● Actif</span>' : '<span style="color:#6e7681">○ Hors ligne</span>'}${h.blocked ? '<div class="pill-ko" style="font-size:11px;">Bloqué</div>' : ""}</td>
-                                  <td><strong>${_escapeHtml(h.hostname)}</strong>${h.vendor ? `<div class="sub">${_escapeHtml(h.vendor)}</div>` : ""}</td>
+                                  <td><strong>${_escapeHtml(h.hostname)}</strong>${_renderTagBadge(h.custom_tag)}${h.is_new_unknown ? '<span class="badge-link" style="color:#fbbf24;">NOUVEAU</span>' : ""}${h.vendor ? `<div class="sub">${_escapeHtml(h.vendor)}</div>` : ""}</td>
                                   <td>${_renderConnBadge(h)}</td>
                                   <td>${_renderWifiQuality(h.rssi_dbm)}</td>
                                   <td><code>${_escapeHtml(h.ipv4 || "—")}</code><div class="sub"><code>${_escapeHtml(h.mac)}</code></div></td>
@@ -1036,6 +1166,32 @@ class DomoLinkBoxPanel extends HTMLElement {
                 </div>
               </div>`;
             })()
+          : ""
+      }
+
+      ${
+        this._aliasModal
+          ? `<div class="modal-bg" id="alias-modal-bg">
+              <div class="modal">
+                <h2 style="margin-top:0;font-size:17px;">Renommer & Taguer</h2>
+                <div class="sub" style="margin-bottom:12px;">MAC : <code>${_escapeHtml(this._aliasModal.mac)}</code></div>
+                <div style="display:flex;flex-direction:column;gap:10px;">
+                  <input type="search" id="inp-alias-name" placeholder="Nom personnalisé" value="${_escapeHtml(this._aliasModal.name)}" />
+                  <select id="sel-alias-tag">
+                    <option value="">Sans catégorie</option>
+                    ${Object.keys(TAG_ICONS)
+                      .map(
+                        (t) => `<option value="${t}" ${this._aliasModal.tag === t ? "selected" : ""}>${TAG_ICONS[t]} ${t}</option>`
+                      )
+                      .join("")}
+                  </select>
+                </div>
+                <div class="actions" style="justify-content:flex-end;margin-top:16px;">
+                  <button id="btn-cancel-alias">Annuler</button>
+                  <button class="primary" id="btn-save-alias">Enregistrer</button>
+                </div>
+              </div>
+            </div>`
           : ""
       }
 
@@ -1355,6 +1511,107 @@ class DomoLinkBoxPanel extends HTMLElement {
         this._render();
       };
     }
+
+    const btnAckAll = sr.getElementById("btn-ack-all-devices");
+    if (btnAckAll) {
+      btnAckAll.onclick = () =>
+        this._callAdminWs(
+          { type: "domolink_box/ack_device", entry_id: box.entry_id, mac: "ALL" },
+          "Nouveaux appareils approuvés"
+        );
+    }
+
+    sr.querySelectorAll(".btn-edit-alias").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        this._aliasModal = {
+          mac: btn.dataset.mac,
+          name: btn.dataset.name || "",
+          tag: btn.dataset.tag || "",
+        };
+        this._render();
+      };
+    });
+
+    const btnCancelAlias = sr.getElementById("btn-cancel-alias");
+    if (btnCancelAlias) {
+      btnCancelAlias.onclick = () => {
+        this._aliasModal = null;
+        this._render();
+      };
+    }
+    const btnSaveAlias = sr.getElementById("btn-save-alias");
+    if (btnSaveAlias && this._aliasModal) {
+      btnSaveAlias.onclick = () => {
+        const nameVal = (sr.getElementById("inp-alias-name") || {}).value || "";
+        const tagVal = (sr.getElementById("sel-alias-tag") || {}).value || "";
+        const mac = this._aliasModal.mac;
+        this._aliasModal = null;
+        this._callAdminWs(
+          {
+            type: "domolink_box/set_host_alias",
+            entry_id: box.entry_id,
+            mac,
+            name: nameVal,
+            tag: tagVal,
+          },
+          "Nom et catégorie enregistrés"
+        );
+      };
+    }
+
+    const btnToggleNatForm = sr.getElementById("btn-toggle-nat-form");
+    if (btnToggleNatForm) {
+      btnToggleNatForm.onclick = () => {
+        this._showNatForm = !this._showNatForm;
+        this._render();
+      };
+    }
+
+    const btnSaveNat = sr.getElementById("btn-save-nat-rule");
+    if (btnSaveNat) {
+      btnSaveNat.onclick = () => {
+        const comment = (sr.getElementById("nat-comment") || {}).value || "DomoLink Rule";
+        const protocol = (sr.getElementById("nat-proto") || {}).value || "tcp";
+        const wanPort = parseInt((sr.getElementById("nat-wan-port") || {}).value || "0", 10);
+        const lanIp = (sr.getElementById("nat-lan-ip") || {}).value || "";
+        const lanPort = parseInt((sr.getElementById("nat-lan-port") || {}).value || "0", 10);
+        if (!wanPort || !lanIp || !lanPort) {
+          this._showToast("Veuillez remplir port WAN, IP LAN et port LAN");
+          return;
+        }
+        this._showNatForm = false;
+        this._callAdminWs(
+          {
+            type: "domolink_box/add_nat_rule",
+            entry_id: box.entry_id,
+            comment,
+            protocol,
+            wan_port_start: wanPort,
+            wan_port_end: wanPort,
+            lan_ip: lanIp,
+            lan_port: lanPort,
+          },
+          "Règle NAT créée"
+        );
+      };
+    }
+
+    sr.querySelectorAll(".btn-del-nat").forEach((btn) => {
+      btn.onclick = () =>
+        this._callAdminWs(
+          { type: "domolink_box/delete_nat_rule", entry_id: box.entry_id, rule_id: btn.dataset.id },
+          "Règle NAT supprimée"
+        );
+    });
+
+    sr.querySelectorAll(".btn-del-dhcp").forEach((btn) => {
+      btn.onclick = () =>
+        this._callAdminWs(
+          { type: "domolink_box/delete_static_lease", entry_id: box.entry_id, mac: btn.dataset.mac },
+          "Bail DHCP supprimé"
+        );
+    });
   }
 }
 

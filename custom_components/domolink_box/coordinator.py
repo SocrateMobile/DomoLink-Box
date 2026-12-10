@@ -32,12 +32,15 @@ from .const import (
     DEFAULT_WIFI_SCHEDULE_ON_TIME,
     DEFAULT_WIFI_SCHEDULE_TARGET,
     DOMAIN,
+    EVENT_NEW_DEVICE,
     MAX_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
     SUPPORTED_OPERATORS,
 )
 from .drivers import BaseBoxDriver, BoxAuthError, BoxDriverError
+from .local_store import DomoLinkBoxLocalStore
 from .models import BandwidthSample, BoxSnapshot, SpeedTestResult, TvPlayer, WifiRepeater
+from .network_audit import compute_network_audit
 from .network_tools import async_run_wan_probe
 from .wifi_scheduler import is_in_quiet_window
 
@@ -55,6 +58,7 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
     ) -> None:
         self.entry = entry
         self.driver = driver
+        self.store = DomoLinkBoxLocalStore(hass, entry.entry_id)
         self._history: list[BandwidthSample] = []
         self._last_speedtest: SpeedTestResult | None = None
         self._last_schedule_quiet: bool | None = None
@@ -210,5 +214,53 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             self._history = self._history[-240:]
         snap.history = list(self._history)
         snap.last_speedtest = self._last_speedtest
+
+        newly_detected = await self.store.async_process_hosts([h.mac for h in snap.hosts if h.mac])
+        host_by_mac = {h.mac: h for h in snap.hosts if h.mac}
+        bus = getattr(self.hass, "bus", None)
+        for new_mac in newly_detected:
+            h_obj = host_by_mac.get(new_mac)
+            if bus is not None and h_obj is not None:
+                bus.async_fire(
+                    EVENT_NEW_DEVICE,
+                    {
+                        "entry_id": self.entry.entry_id,
+                        "operator": self.operator,
+                        "hostname": h_obj.hostname,
+                        "mac": h_obj.mac,
+                        "ipv4": h_obj.ipv4,
+                        "connection_type": h_obj.connection_type,
+                    },
+                )
+
+        for h in snap.hosts:
+            h.is_new_unknown = self.store.is_unacknowledged(h.mac)
+            alias = self.store.get_alias(h.mac)
+            if alias:
+                if alias.get("name"):
+                    h.hostname = alias["name"]
+                if alias.get("tag"):
+                    h.custom_tag = alias["tag"]
+
+        snap.audit_score, snap.audit_issues = compute_network_audit(snap)
         await self._evaluate_wifi_schedule(snap)
         return snap
+
+    async def async_ack_device(self, mac: str) -> None:
+        """Mark one or all newly discovered MACs as known."""
+        await self.store.async_acknowledge(mac)
+        if self.data is not None:
+            for h in self.data.hosts:
+                h.is_new_unknown = self.store.is_unacknowledged(h.mac)
+            self.data.audit_score, self.data.audit_issues = compute_network_audit(self.data)
+            self.async_set_updated_data(self.data)
+
+    async def async_set_host_alias(self, mac: str, name: str, tag: str) -> None:
+        """Save local alias/tag and attempt native router rename if supported."""
+        await self.store.async_set_alias(mac, name, tag)
+        if name.strip() and self.data and self.data.capabilities.supports_host_rename_native:
+            try:
+                await self.driver.async_rename_host(mac, name.strip())
+            except BoxDriverError as err:
+                _LOGGER.debug("Native router rename fallback to local alias: %s", err)
+        await self.async_request_refresh()

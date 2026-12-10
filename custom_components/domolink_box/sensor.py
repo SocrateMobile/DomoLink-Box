@@ -174,6 +174,43 @@ SENSOR_DESCRIPTIONS: tuple[DomoLinkBoxSensorDescription, ...] = (
             "download_mbps": s.last_speedtest.download_mbps if s.last_speedtest else None,
         },
     ),
+    DomoLinkBoxSensorDescription(
+        key="network_health_score",
+        name="Score Santé Réseau",
+        icon="mdi:shield-check-outline",
+        native_unit_of_measurement="%",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s.audit_score,
+        attrs_fn=lambda s: {
+            "issues_count": len(s.audit_issues),
+            "unknown_devices": s.unknown_devices_count,
+        },
+    ),
+    DomoLinkBoxSensorDescription(
+        key="storage_used_percent",
+        name="Stockage Box Utilisé",
+        icon="mdi:harddisk",
+        native_unit_of_measurement="%",
+        state_class=SensorStateClass.MEASUREMENT,
+        exists_fn=lambda s: bool(s.disks) and s.max_storage_used_percent is not None,
+        value_fn=lambda s: s.max_storage_used_percent,
+        attrs_fn=lambda s: {
+            "disks_count": len(s.disks),
+            "total_gb": round(sum(d.total_bytes for d in s.disks) / (1024**3), 1),
+            "used_gb": round(sum(d.used_bytes for d in s.disks) / (1024**3), 1),
+        },
+    ),
+    DomoLinkBoxSensorDescription(
+        key="storage_max_temp",
+        name="Température Disque Box",
+        icon="mdi:thermometer",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        exists_fn=lambda s: any(d.temp_c is not None for d in s.disks),
+        value_fn=lambda s: max((d.temp_c for d in s.disks if d.temp_c is not None), default=None),
+    ),
 )
 
 

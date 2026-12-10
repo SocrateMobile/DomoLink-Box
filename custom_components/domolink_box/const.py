@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -113,6 +113,13 @@ WS_WOL = f"{DOMAIN}/wol"
 WS_SET_HOST_BLOCK = f"{DOMAIN}/set_host_block"
 WS_ADD_STATIC_LEASE = f"{DOMAIN}/add_static_lease"
 WS_RUN_SPEEDTEST = f"{DOMAIN}/run_speedtest"
+WS_ACK_DEVICE = f"{DOMAIN}/ack_device"
+WS_SET_HOST_ALIAS = f"{DOMAIN}/set_host_alias"
+WS_ADD_NAT_RULE = f"{DOMAIN}/add_nat_rule"
+WS_DELETE_NAT_RULE = f"{DOMAIN}/delete_nat_rule"
+WS_DELETE_STATIC_LEASE = f"{DOMAIN}/delete_static_lease"
+
+EVENT_NEW_DEVICE = f"{DOMAIN}_new_device"
 
 # Diagnostics Redaction Keys
 TO_REDACT: set[str] = {

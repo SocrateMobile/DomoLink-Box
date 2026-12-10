@@ -60,6 +60,14 @@ BINARY_DESCRIPTIONS: tuple[DomoLinkBoxBinarySensorDescription, ...] = (
         exists_fn=lambda s: bool(s.repeaters),
         is_on_fn=lambda s: s.has_offline_repeater,
     ),
+    DomoLinkBoxBinarySensorDescription(
+        key="unknown_device_alert",
+        name="Nouvel Appareil Inconnu",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        icon="mdi:lan-pending",
+        is_on_fn=lambda s: s.unknown_devices_count > 0,
+        attrs_fn=lambda s: {"unknown_count": s.unknown_devices_count},
+    ),
 )
 
 
