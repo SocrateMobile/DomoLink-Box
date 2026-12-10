@@ -472,7 +472,14 @@ class FreeboxDriver(BaseBoxDriver):
                 htype = str(h.get("host_type") or "").lower()
                 pname = str(h.get("primary_name") or "").lower()
                 vname = str(h.get("vendor_name") or "").lower()
-                if "repeater" in htype or "repeater" in pname or "répéteur" in pname or "repeteur" in pname or "freebox repeater" in vname:
+                if (
+                    htype == "freebox_wifi"
+                    or "repeater" in htype
+                    or "repeater" in pname
+                    or "répéteur" in pname
+                    or "repeteur" in pname
+                    or "freebox repeater" in vname
+                ):
                     rep_id = mac.replace(":", "").lower() or str(h.get("id") or "")
                     if rep_id and rep_id not in seen_rep_ids:
                         seen_rep_ids.add(rep_id)
@@ -489,11 +496,17 @@ class FreeboxDriver(BaseBoxDriver):
                             "ethernet" if "ethernet" in conn_t else ("wifi" if "wifi" in conn_t else ("freeplug" if "plc" in conn_t or "freeplug" in conn_t else "unknown"))
                         )
                         rssi_val = safe_int(((h.get("access_point") or {}).get("wifi_information") or {}).get("signal"), 0) or None
+                        raw_vendor = str(h.get("vendor_name") or "").strip()
+                        rep_model = (
+                            "Répéteur Wi-Fi Freebox"
+                            if not raw_vendor or raw_vendor.lower() == "freebox sas"
+                            else raw_vendor
+                        )
                         repeaters.append(
                             WifiRepeater(
                                 id=rep_id,
                                 name=str(h.get("primary_name") or "Répéteur Wi-Fi Freebox"),
-                                model=str(h.get("vendor_name") or "Répéteur Wi-Fi Pop"),
+                                model=rep_model,
                                 mac=mac or None,
                                 ipv4=ipv4,
                                 online=bool(h.get("active", False)),

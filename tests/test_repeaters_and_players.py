@@ -50,6 +50,16 @@ def test_freebox_discovers_repeaters_players_and_sends_remote_command() -> None:
                             "access_point": {"connectivity_type": "wifi", "wifi_information": {"signal": -52}},
                         },
                         {
+                            "id": "ether-11:22:33:44:55:77",
+                            "primary_name": "Repeter Wifi Chambre",
+                            "vendor_name": "Freebox Sas",
+                            "host_type": "freebox_wifi",
+                            "active": True,
+                            "l2ident": {"id": "11:22:33:44:55:77"},
+                            "l3connectivities": [{"af": "ipv4", "addr": "192.168.1.31", "reachable": True}],
+                            "access_point": {"connectivity_type": "ethernet"},
+                        },
+                        {
                             "id": "ether-AA:BB:CC:DD:EE:01",
                             "primary_name": "Phone",
                             "host_type": "smartphone",
@@ -103,11 +113,13 @@ def test_freebox_discovers_repeaters_players_and_sends_remote_command() -> None:
     drv = FreeboxDriver(sess, app_token="tok123", remote_code="12345678")  # type: ignore[arg-type]
     snap = asyncio.run(drv.async_fetch_snapshot())
 
-    assert len(snap.repeaters) == 1
+    assert len(snap.repeaters) == 2
     assert snap.repeaters[0].name == "Répéteur Pop Salon"
     assert snap.repeaters[0].online is True
     assert snap.repeaters[0].signal_dbm == -52
     assert snap.repeaters[0].connected_clients == 1
+    assert snap.repeaters[1].name == "Repeter Wifi Chambre"
+    assert snap.repeaters[1].model == "Répéteur Wi-Fi Freebox"
 
     assert len(snap.players) == 1
     assert snap.players[0].id == "player_1"
