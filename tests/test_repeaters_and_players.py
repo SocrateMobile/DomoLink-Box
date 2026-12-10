@@ -65,7 +65,36 @@ def test_freebox_discovers_repeaters_players_and_sends_remote_command() -> None:
                             "host_type": "smartphone",
                             "active": True,
                             "l2ident": {"id": "AA:BB:CC:DD:EE:01"},
-                            "access_point": {"mac": "11:22:33:44:55:66"},
+                            "access_point": {
+                                "type": "repeater",
+                                "connectivity_type": "wifi",
+                                "mac": "11:22:33:44:55:66",
+                                "wifi_information": {"standard": "be", "band": "6g", "signal": -55},
+                            },
+                        },
+                        {
+                            "id": "ether-AA:BB:CC:DD:EE:02",
+                            "primary_name": "Direct-WiFi-Laptop",
+                            "host_type": "laptop",
+                            "active": True,
+                            "l2ident": {"id": "AA:BB:CC:DD:EE:02"},
+                            "access_point": {
+                                "type": "gateway",
+                                "connectivity_type": "wifi",
+                                "wifi_information": {"standard": "ax", "band": "5g", "signal": -49},
+                            },
+                        },
+                        {
+                            "id": "ether-AA:BB:CC:DD:EE:03",
+                            "primary_name": "NAS-10G",
+                            "host_type": "nas",
+                            "active": True,
+                            "l2ident": {"id": "AA:BB:CC:DD:EE:03"},
+                            "access_point": {
+                                "type": "gateway",
+                                "connectivity_type": "ethernet",
+                                "ethernet_information": {"speed": 10000, "max_port_speed": 10000},
+                            },
                         },
                         {
                             "id": "ether-66:55:44:33:22:11",
@@ -120,6 +149,16 @@ def test_freebox_discovers_repeaters_players_and_sends_remote_command() -> None:
     assert snap.repeaters[0].connected_clients == 1
     assert snap.repeaters[1].name == "Repeter Wifi Chambre"
     assert snap.repeaters[1].model == "Répéteur Wi-Fi Freebox"
+
+    assert snap.direct_wifi_hosts_count == 2
+    assert snap.direct_ethernet_hosts_count == 2
+    phone = next(h for h in snap.hosts if h.hostname == "Phone")
+    assert phone.wifi_standard == "Wi-Fi 7"
+    assert phone.wifi_band == "6 GHz"
+    assert phone.parent_node_name == "Répéteur Pop Salon"
+    nas = next(h for h in snap.hosts if h.hostname == "NAS-10G")
+    assert nas.port_type == "sfp+"
+    assert nas.link_speed_mbps == 10000
 
     assert len(snap.players) == 1
     assert snap.players[0].id == "player_1"

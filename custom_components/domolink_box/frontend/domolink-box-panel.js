@@ -39,6 +39,56 @@ function _formatUptime(sec) {
   return `${h}h ${m}m`;
 }
 
+function _formatLinkSpeed(mbps) {
+  const n = Number(mbps) || 0;
+  if (!n) return "";
+  if (n >= 1000) {
+    const gbps = n / 1000;
+    return Number.isInteger(gbps) ? `${gbps} Gb/s` : `${gbps.toFixed(1)} Gb/s`;
+  }
+  return `${n} Mb/s`;
+}
+
+function _renderConnBadge(h) {
+  const ctype = String(h.connection_type || "unknown").toLowerCase();
+  const ptype = String(h.port_type || "").toLowerCase();
+  if (ctype === "wifi") {
+    const wifiSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" style="vertical-align:middle;margin-right:5px;"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1" fill="#38bdf8"/></svg>`;
+    const std = h.wifi_standard ? _escapeHtml(h.wifi_standard) : "Wi-Fi";
+    const band = h.wifi_band ? ` • ${_escapeHtml(h.wifi_band)}` : "";
+    return `${wifiSvg}<span>${std}${band}</span>`;
+  }
+  if (ctype === "ethernet") {
+    const isSfp = ptype === "sfp" || ptype === "sfp+";
+    const portLabel = ptype === "sfp+" ? "SFP+" : (ptype === "sfp" ? "SFP" : "RJ45");
+    const color = isSfp ? "#a78bfa" : "#34d399";
+    const ethSvg = isSfp
+      ? `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2" style="vertical-align:middle;margin-right:5px;"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h10M7 14h6"/></svg>`
+      : `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2" style="vertical-align:middle;margin-right:5px;"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 4v4M12 4v4M16 4v4"/></svg>`;
+    const sp = _formatLinkSpeed(h.link_speed_mbps);
+    return `${ethSvg}<span>${sp ? `${_escapeHtml(sp)} ` : ""}${portLabel}</span>`;
+  }
+  return `<span style="color:#8b949e">Inconnu</span>`;
+}
+
+function _renderWifiQuality(rssi) {
+  if (rssi === null || rssi === undefined) return "—";
+  const v = Number(rssi);
+  let label = "Faible";
+  let color = "#f87171";
+  if (v >= -55) {
+    label = "Excellent";
+    color = "#34d399";
+  } else if (v >= -68) {
+    label = "Bon";
+    color = "#38bdf8";
+  } else if (v >= -78) {
+    label = "Moyen";
+    color = "#fbbf24";
+  }
+  return `<span>${_escapeHtml(v)} dBm</span><span class="badge-link" style="color:${color}">${label}</span>`;
+}
+
 class DomoLinkBoxPanel extends HTMLElement {
   constructor() {
     super();
@@ -50,6 +100,8 @@ class DomoLinkBoxPanel extends HTMLElement {
     this._hostSearch = "";
     this._hostFilter = "online";
     this._showRebootConfirm = false;
+    this._nodeModal = null;
+    this._modalShowOffline = false;
     this._busy = false;
     this._toast = "";
     this._lastFetch = 0;
@@ -212,6 +264,9 @@ class DomoLinkBoxPanel extends HTMLElement {
         }
         .remote-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
         .remote-btn { min-width: 46px; padding: 7px 10px; font-size: 12px; }
+        .clickable-card { cursor: pointer; transition: border-color 0.15s ease, transform 0.12s ease; }
+        .clickable-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+        .modal.modal-wide { max-width: 860px; width: 94%; max-height: 84vh; overflow-y: auto; }
       </style>
     `;
 
@@ -235,6 +290,15 @@ class DomoLinkBoxPanel extends HTMLElement {
     const repeaters = Array.isArray(box.repeaters) ? box.repeaters : [];
     const players = Array.isArray(box.players) ? box.players : [];
     const onlineHosts = hosts.filter((h) => h.active).length;
+    const directWifiHosts = hosts.filter(
+      (h) => h.active && h.connection_type === "wifi" && (!h.parent_node_id || h.parent_node_id === "gateway")
+    ).length;
+    const directEthHosts = hosts.filter(
+      (h) => h.active && h.connection_type === "ethernet" && (!h.parent_node_id || h.parent_node_id === "gateway")
+    ).length;
+    const repeaterClients = hosts.filter(
+      (h) => h.active && h.parent_node_id && h.parent_node_id !== "gateway"
+    ).length;
 
     const selectorHtml = this._boxes.length > 1
       ? `<select id="sel-box">${this._boxes
@@ -266,14 +330,15 @@ class DomoLinkBoxPanel extends HTMLElement {
             <div class="kpi-val">↑ ${_escapeHtml(_formatRate(wan.rate_up_kbps))}</div>
             <div class="kpi-meta">${wan.max_up_kbps ? `Capacité max : ${_escapeHtml(_formatRate(wan.max_up_kbps))}` : "Temps réel local"}</div>
           </div>
-          <div class="card">
+          <div class="card clickable-card" id="card-open-box-modal" title="Cliquer pour voir les appareils connectés directement à la box">
             <div class="kpi-label">Réseau Local & Système</div>
             <div class="kpi-val">${onlineHosts} <span style="font-size:15px;font-weight:500;color:#8b949e">/ ${hosts.length} appareils</span></div>
+            <div class="kpi-meta">Wi-Fi Box : <strong style="color:#e6edf3">${directWifiHosts}</strong> • RJ45/SFP Box : <strong style="color:#e6edf3">${directEthHosts}</strong> • Répéteurs : <strong style="color:#e6edf3">${repeaterClients}</strong></div>
             <div class="kpi-meta">Uptime : ${_escapeHtml(_formatUptime(dev.uptime_seconds))}${
               dev.cpu_temp_c !== null && dev.cpu_temp_c !== undefined
                 ? ` • Temp : ${_escapeHtml(dev.cpu_temp_c)}°C`
                 : ""
-            }</div>
+            } • <span style="color:var(--accent)">Voir détails ↗</span></div>
           </div>
         </div>
         <div class="card" style="margin-top:16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
@@ -326,20 +391,21 @@ class DomoLinkBoxPanel extends HTMLElement {
           </div>
           <table>
             <thead>
-              <tr><th>Statut</th><th>Appareil</th><th>IPv4</th><th>MAC</th><th>Interface</th></tr>
+              <tr><th>Statut</th><th>Appareil</th><th>Connexion</th><th>Qualité Wi-Fi</th><th>Rattaché à</th><th>IPv4 / MAC</th></tr>
             </thead>
             <tbody>
               ${
                 filtered.length === 0
-                  ? '<tr><td colspan="5" style="color:#8b949e;">Aucun appareil correspondant.</td></tr>'
+                  ? '<tr><td colspan="6" style="color:#8b949e;">Aucun appareil correspondant.</td></tr>'
                   : filtered
                       .map(
                         (h) => `<tr>
                           <td>${h.active ? '<span class="pill-ok">● Actif</span>' : '<span style="color:#6e7681">○ Inactif</span>'}</td>
                           <td><strong>${_escapeHtml(h.hostname)}</strong>${h.vendor ? `<div class="sub">${_escapeHtml(h.vendor)}</div>` : ""}</td>
-                          <td><code>${_escapeHtml(h.ipv4 || "—")}</code></td>
-                          <td><code>${_escapeHtml(h.mac)}</code></td>
-                          <td>${_escapeHtml(h.connection_type)}${h.rssi_dbm ? ` (${_escapeHtml(h.rssi_dbm)} dBm)` : ""}</td>
+                          <td>${_renderConnBadge(h)}</td>
+                          <td>${_renderWifiQuality(h.rssi_dbm)}</td>
+                          <td>${_escapeHtml(h.parent_node_name || (h.parent_node_id && h.parent_node_id !== "gateway" ? h.parent_node_id : dev.model_name || "Box"))}</td>
+                          <td><code>${_escapeHtml(h.ipv4 || "—")}</code><div class="sub"><code>${_escapeHtml(h.mac)}</code></div></td>
                         </tr>`
                       )
                       .join("")
@@ -427,7 +493,7 @@ class DomoLinkBoxPanel extends HTMLElement {
         ? '<div class="card"><div class="sub">Aucun répéteur Wi-Fi détecté sur le réseau local.</div></div>'
         : `<div class="grid">${repeaters
             .map(
-              (r) => `<div class="card">
+              (r) => `<div class="card clickable-card rep-card-click" data-rep-id="${_escapeHtml(r.id)}" data-rep-name="${_escapeHtml(r.name)}" data-rep-model="${_escapeHtml(r.model)}" title="Cliquer pour voir les appareils connectés à ce répéteur">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
                   <div style="display:flex;align-items:center;gap:10px;">
                     ${renderHardwareSvg("repeater", dev.operator, r.model, theme.accent, 40)}
@@ -443,7 +509,8 @@ class DomoLinkBoxPanel extends HTMLElement {
                 </div>
                 <div class="kpi-meta">
                   ${r.signal_dbm !== null && r.signal_dbm !== undefined ? `Signal : ${_escapeHtml(r.signal_dbm)} dBm • ` : ""}
-                  ${r.connected_clients !== null && r.connected_clients !== undefined ? `Clients : ${_escapeHtml(r.connected_clients)}` : ""}
+                  ${r.connected_clients !== null && r.connected_clients !== undefined ? `Clients : <strong style="color:#e6edf3">${_escapeHtml(r.connected_clients)}</strong>` : ""}
+                  • <span style="color:var(--accent)">Voir les appareils ↗</span>
                 </div>
                 ${
                   r.can_reboot
@@ -525,7 +592,7 @@ class DomoLinkBoxPanel extends HTMLElement {
     this.shadowRoot.innerHTML = `${styles}
       <div class="wrap">
         <div class="topbar">
-          <div class="brand">
+          <div class="brand clickable-card" id="btn-open-box-modal" style="padding:4px 8px;border-radius:10px;" title="Cliquer pour voir les appareils connectés directement à la box">
             ${renderHardwareSvg("box", dev.operator, dev.model_name, theme.accent, 46)}
             <span class="badge-op">${_escapeHtml(theme.badge)}</span>
             <div>
@@ -555,6 +622,67 @@ class DomoLinkBoxPanel extends HTMLElement {
       </div>
 
       ${this._toast ? `<div class="toast">${_escapeHtml(this._toast)}</div>` : ""}
+
+      ${
+        this._nodeModal
+          ? (() => {
+              const isGw = this._nodeModal.type === "gateway";
+              const modalHosts = hosts.filter((h) => {
+                const matchNode = isGw
+                  ? (!h.parent_node_id || h.parent_node_id === "gateway")
+                  : h.parent_node_id === this._nodeModal.id;
+                return matchNode && (this._modalShowOffline || h.active);
+              });
+              const modalTitle = isGw ? (dev.model_name || theme.label) : this._nodeModal.name;
+              const modalIcon = renderHardwareSvg(
+                isGw ? "box" : "repeater",
+                dev.operator,
+                isGw ? dev.model_name : this._nodeModal.model,
+                theme.accent,
+                40
+              );
+              return `<div class="modal-bg" id="node-modal-bg">
+                <div class="modal modal-wide">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;">
+                    <div style="display:flex;align-items:center;gap:12px;">
+                      ${modalIcon}
+                      <div>
+                        <h2 style="margin:0;font-size:18px;">${_escapeHtml(modalTitle)}</h2>
+                        <div class="sub">${modalHosts.length} périphérique(s) ${this._modalShowOffline ? "connus" : "en ligne"}</div>
+                      </div>
+                    </div>
+                    <div class="actions">
+                      <button id="btn-toggle-modal-offline">${this._modalShowOffline ? "En ligne uniquement" : "Inclure hors ligne"}</button>
+                      <button id="btn-close-node-modal">✕ Fermer</button>
+                    </div>
+                  </div>
+                  <table>
+                    <thead>
+                      <tr><th>Statut</th><th>Appareil</th><th>Connexion</th><th>Qualité Wi-Fi</th><th>IPv4 / MAC</th></tr>
+                    </thead>
+                    <tbody>
+                      ${
+                        modalHosts.length === 0
+                          ? '<tr><td colspan="5" style="color:#8b949e;">Aucun périphérique détecté sur ce nœud.</td></tr>'
+                          : modalHosts
+                              .map(
+                                (h) => `<tr>
+                                  <td>${h.active ? '<span class="pill-ok">● Actif</span>' : '<span style="color:#6e7681">○ Hors ligne</span>'}</td>
+                                  <td><strong>${_escapeHtml(h.hostname)}</strong>${h.vendor ? `<div class="sub">${_escapeHtml(h.vendor)}</div>` : ""}</td>
+                                  <td>${_renderConnBadge(h)}</td>
+                                  <td>${_renderWifiQuality(h.rssi_dbm)}</td>
+                                  <td><code>${_escapeHtml(h.ipv4 || "—")}</code><div class="sub"><code>${_escapeHtml(h.mac)}</code></div></td>
+                                </tr>`
+                              )
+                              .join("")
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              </div>`;
+            })()
+          : ""
+      }
 
       ${
         this._showRebootConfirm
@@ -703,7 +831,8 @@ class DomoLinkBoxPanel extends HTMLElement {
     });
 
     sr.querySelectorAll(".btn-reboot-rep").forEach((btn) => {
-      btn.onclick = () =>
+      btn.onclick = (e) => {
+        e.stopPropagation();
         this._callAdminWs(
           {
             type: "domolink_box/reboot_repeater",
@@ -712,7 +841,53 @@ class DomoLinkBoxPanel extends HTMLElement {
           },
           "Redémarrage du répéteur demandé"
         );
+      };
     });
+
+    const openBoxModal = () => {
+      this._nodeModal = { type: "gateway" };
+      this._render();
+    };
+    const btnOpenBox = sr.getElementById("btn-open-box-modal");
+    if (btnOpenBox) btnOpenBox.onclick = openBoxModal;
+    const cardOpenBox = sr.getElementById("card-open-box-modal");
+    if (cardOpenBox) cardOpenBox.onclick = openBoxModal;
+
+    sr.querySelectorAll(".rep-card-click").forEach((card) => {
+      card.onclick = () => {
+        this._nodeModal = {
+          type: "repeater",
+          id: card.dataset.repId,
+          name: card.dataset.repName,
+          model: card.dataset.repModel,
+        };
+        this._render();
+      };
+    });
+
+    const btnCloseModal = sr.getElementById("btn-close-node-modal");
+    if (btnCloseModal) {
+      btnCloseModal.onclick = () => {
+        this._nodeModal = null;
+        this._render();
+      };
+    }
+    const modalBg = sr.getElementById("node-modal-bg");
+    if (modalBg) {
+      modalBg.onclick = (e) => {
+        if (e.target === modalBg) {
+          this._nodeModal = null;
+          this._render();
+        }
+      };
+    }
+    const btnToggleOffline = sr.getElementById("btn-toggle-modal-offline");
+    if (btnToggleOffline) {
+      btnToggleOffline.onclick = () => {
+        this._modalShowOffline = !this._modalShowOffline;
+        this._render();
+      };
+    }
   }
 }
 

@@ -353,6 +353,9 @@ class LiveboxDriver(BaseBoxDriver):
             conn_type = "wifi" if ("802.11" in itype or "wifi" in itype or "wlan" in itype) else (
                 "ethernet" if "eth" in itype else "unknown"
             )
+            master = str(h.get("Master") or "").upper()
+            parent_id = master.replace(":", "").lower() if master else "gateway"
+            speed_val = safe_int(h.get("CurrentBitRate") or h.get("MaxBitRate"), 0) or None
             hosts.append(
                 LanHost(
                     mac=mac,
@@ -362,6 +365,10 @@ class LiveboxDriver(BaseBoxDriver):
                     connection_type=conn_type,
                     rssi_dbm=safe_int(h.get("SignalStrength"), 0) or None,
                     vendor=str(h.get("VendorClassID") or "") or None,
+                    link_speed_mbps=speed_val,
+                    port_type="wifi" if conn_type == "wifi" else ("rj45" if conn_type == "ethernet" else None),
+                    parent_node_id=parent_id,
+                    parent_node_name=device.model_name if parent_id == "gateway" else None,
                 )
             )
 
@@ -485,6 +492,11 @@ class LiveboxDriver(BaseBoxDriver):
                     supports_volume=bool(ip),
                 )
             )
+
+        rep_name_by_id = {r.id: r.name for r in repeaters}
+        for host_obj in hosts:
+            if host_obj.parent_node_id and host_obj.parent_node_id in rep_name_by_id:
+                host_obj.parent_node_name = rep_name_by_id[host_obj.parent_node_id]
 
         capabilities = BoxCapabilities(
             supports_wifi_toggle=True,

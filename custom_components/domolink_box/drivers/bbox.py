@@ -343,6 +343,9 @@ class BboxDriver(BaseBoxDriver):
                         active=(safe_int(h.get("active")) == 1),
                         connection_type=conn_type,
                         rssi_dbm=rssi,
+                        port_type="wifi" if conn_type == "wifi" else ("rj45" if conn_type == "ethernet" else None),
+                        parent_node_id="gateway",
+                        parent_node_name=device.model_name,
                     )
                 )
 

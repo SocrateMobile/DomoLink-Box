@@ -75,6 +75,8 @@ SENSOR_DESCRIPTIONS: tuple[DomoLinkBoxSensorDescription, ...] = (
         attrs_fn=lambda s: {
             "wifi_count": s.active_wifi_hosts_count,
             "ethernet_count": s.active_ethernet_hosts_count,
+            "direct_wifi_count": s.direct_wifi_hosts_count,
+            "direct_ethernet_count": s.direct_ethernet_hosts_count,
             "known_total": len(s.hosts),
         },
     ),

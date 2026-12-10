@@ -113,6 +113,12 @@ class LanHost:
     connection_type: str = "unknown"  # "wifi" | "ethernet" | "unknown"
     rssi_dbm: int | None = None
     vendor: str | None = None
+    wifi_standard: str | None = None
+    wifi_band: str | None = None
+    link_speed_mbps: int | None = None
+    port_type: str | None = None  # "wifi" | "rj45" | "sfp" | "sfp+"
+    parent_node_id: str | None = None
+    parent_node_name: str | None = None
 
 
 @dataclass(slots=True)
@@ -193,6 +199,28 @@ class BoxSnapshot:
         return sum(1 for h in self.hosts if h.active and h.connection_type == "ethernet")
 
     @property
+    def direct_wifi_hosts_count(self) -> int:
+        """Count active Wi-Fi devices connected directly to the main router."""
+        return sum(
+            1
+            for h in self.hosts
+            if h.active
+            and h.connection_type == "wifi"
+            and h.parent_node_id in (None, "", "gateway")
+        )
+
+    @property
+    def direct_ethernet_hosts_count(self) -> int:
+        """Count active Ethernet/SFP devices connected directly to the main router."""
+        return sum(
+            1
+            for h in self.hosts
+            if h.active
+            and h.connection_type == "ethernet"
+            and h.parent_node_id in (None, "", "gateway")
+        )
+
+    @property
     def missed_calls_count(self) -> int:
         """Count missed calls in call log."""
         return sum(1 for c in self.calls if c.direction == "missed")
@@ -242,6 +270,8 @@ class BoxSnapshot:
                 "hosts_total": len(self.hosts),
                 "hosts_wifi": self.active_wifi_hosts_count,
                 "hosts_ethernet": self.active_ethernet_hosts_count,
+                "hosts_direct_wifi": self.direct_wifi_hosts_count,
+                "hosts_direct_ethernet": self.direct_ethernet_hosts_count,
                 "missed_calls": self.missed_calls_count,
                 "repeaters_online": self.online_repeaters_count,
                 "repeaters_total": len(self.repeaters),

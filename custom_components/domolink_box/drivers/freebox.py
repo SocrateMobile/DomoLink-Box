@@ -409,7 +409,46 @@ class FreeboxDriver(BaseBoxDriver):
                 ap = h.get("access_point") or {}
                 conn_type = str(ap.get("connectivity_type") or ap.get("type") or "").lower()
                 c_norm = "wifi" if "wifi" in conn_type else ("ethernet" if "ethernet" in conn_type else "unknown")
-                rssi = safe_int((ap.get("wifi_information") or {}).get("signal"), 0) or None
+                wifi_info = ap.get("wifi_information") if isinstance(ap.get("wifi_information"), dict) else {}
+                eth_info = ap.get("ethernet_information") if isinstance(ap.get("ethernet_information"), dict) else {}
+                rssi = safe_int(wifi_info.get("signal"), 0) or None
+
+                raw_band = str(wifi_info.get("band") or "").lower()
+                wifi_band: str | None = (
+                    "2.4 GHz" if raw_band == "2d4g" else ("5 GHz" if raw_band == "5g" else ("6 GHz" if raw_band == "6g" else None))
+                )
+                raw_std = str(wifi_info.get("standard") or "").lower()
+                wifi_std: str | None = None
+                if raw_std == "be":
+                    wifi_std = "Wi-Fi 7"
+                elif raw_std == "ax":
+                    wifi_std = "Wi-Fi 6E" if raw_band == "6g" else "Wi-Fi 6"
+                elif raw_std == "ac":
+                    wifi_std = "Wi-Fi 5"
+                elif raw_std == "n":
+                    wifi_std = "Wi-Fi 4"
+                elif raw_std in ("a", "b", "g"):
+                    wifi_std = "Wi-Fi 3"
+
+                link_speed: int | None = None
+                port_type: str | None = "wifi" if c_norm == "wifi" else None
+                if c_norm == "ethernet":
+                    sp = safe_int(eth_info.get("speed"), 0)
+                    max_sp = safe_int(eth_info.get("max_port_speed"), 0)
+                    link_speed = sp if sp > 0 else (max_sp if max_sp > 0 else None)
+                    if max_sp >= 10000 or sp >= 10000:
+                        port_type = "sfp+"
+                    else:
+                        port_type = "rj45"
+
+                ap_type = str(ap.get("type") or "").lower()
+                ap_mac = str(ap.get("mac") or "").upper()
+                if ap_type == "repeater" and ap_mac:
+                    parent_id = ap_mac.replace(":", "").lower()
+                    parent_name: str | None = None
+                else:
+                    parent_id = "gateway"
+                    parent_name = device.model_name
 
                 hosts.append(
                     LanHost(
@@ -420,6 +459,12 @@ class FreeboxDriver(BaseBoxDriver):
                         connection_type=c_norm,
                         rssi_dbm=rssi,
                         vendor=str(h.get("vendor_name") or "") or None,
+                        wifi_standard=wifi_std,
+                        wifi_band=wifi_band,
+                        link_speed_mbps=link_speed,
+                        port_type=port_type,
+                        parent_node_id=parent_id,
+                        parent_node_name=parent_name,
                     )
                 )
 
@@ -515,6 +560,11 @@ class FreeboxDriver(BaseBoxDriver):
                                 connected_clients=None,
                             )
                         )
+
+        rep_name_by_id = {r.id: r.name for r in repeaters}
+        for host_obj in hosts:
+            if host_obj.parent_node_id and host_obj.parent_node_id in rep_name_by_id:
+                host_obj.parent_node_name = rep_name_by_id[host_obj.parent_node_id]
 
         for rep in repeaters:
             if rep.mac and rep.mac in ap_client_counts:
