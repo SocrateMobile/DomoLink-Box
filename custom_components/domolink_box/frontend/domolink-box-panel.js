@@ -142,6 +142,144 @@ function _renderHostActions(h, caps) {
   return btns.length ? `<div class="actions" style="gap:6px;">${btns.join("")}</div>` : "—";
 }
 
+function _shortLabel(text, maxLen = 14) {
+  const s = String(text || "").trim();
+  if (s.length <= maxLen) return s;
+  return `${s.slice(0, maxLen - 1)}…`;
+}
+
+function _renderStarTopology(dev, wan, repeaters, hosts, theme, showAll) {
+  const W = 980;
+  const H = 660;
+  const CX = 490;
+  const CY = 330;
+  const R_REP = repeaters.length <= 2 ? 185 : 195;
+  const R_SAT_REP = 92;
+  const R_SAT_GW = 122;
+
+  const activeHosts = hosts.filter((h) => h.active);
+  const repIds = new Set(repeaters.map((r) => r.id));
+  const gwHostsAll = activeHosts.filter(
+    (h) => !h.parent_node_id || h.parent_node_id === "gateway" || !repIds.has(h.parent_node_id)
+  );
+  // Exclude repeaters themselves from direct gateway satellite clutter if already shown as main nodes
+  const repMacs = new Set(repeaters.map((r) => String(r.mac || "").toUpperCase()).filter(Boolean));
+  const gwDevices = gwHostsAll.filter((h) => !repMacs.has(String(h.mac || "").toUpperCase()));
+
+  const lines = [];
+  const nodes = [];
+
+  // Place repeaters radially around center Box
+  const repPositions = repeaters.map((r, idx) => {
+    const angle = ((2 * Math.PI * idx) / Math.max(1, repeaters.length)) - Math.PI / 2;
+    const rx = CX + R_REP * Math.cos(angle);
+    const ry = CY + R_REP * Math.sin(angle);
+    return { rep: r, x: rx, y: ry, angle };
+  });
+
+  // 1. Direct gateway satellites (placed in arcs if repeaters exist, or full circle if no repeaters)
+  const gwCap = showAll ? gwDevices.length : 10;
+  const gwShown = gwDevices.slice(0, gwCap);
+  gwShown.forEach((h, idx) => {
+    const baseAngle = repeaters.length
+      ? ((2 * Math.PI * idx) / Math.max(1, gwShown.length)) - Math.PI / 4
+      : ((2 * Math.PI * idx) / Math.max(1, gwShown.length)) - Math.PI / 2;
+    const sx = CX + R_SAT_GW * Math.cos(baseAngle);
+    const sy = CY + R_SAT_GW * Math.sin(baseAngle);
+    const isEth = h.connection_type === "ethernet";
+    const stroke = h.blocked ? "#f87171" : (isEth ? "#34d399" : "#38bdf8");
+    const dash = isEth ? "" : 'stroke-dasharray="4 3"';
+    lines.push(
+      `<line x1="${CX}" y1="${CY}" x2="${sx.toFixed(1)}" y2="${sy.toFixed(1)}" stroke="${stroke}" stroke-opacity="0.45" stroke-width="1.4" ${dash}/>`
+    );
+    const tip = `${h.hostname} • ${h.ipv4 || "—"} • ${h.mac}${h.wifi_standard ? ` • ${h.wifi_standard}` : ""}${h.link_speed_mbps ? ` • ${_formatLinkSpeed(h.link_speed_mbps)}` : ""}${h.rssi_dbm ? ` • ${h.rssi_dbm} dBm` : ""}`;
+    nodes.push(
+      `<g class="star-sat" data-node="gateway" style="cursor:pointer;">
+        <title>${_escapeHtml(tip)}</title>
+        <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="10" fill="#161b22" stroke="${stroke}" stroke-width="1.8"/>
+        <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="3.5" fill="${stroke}"/>
+        <text x="${sx.toFixed(1)}" y="${(sy + 21).toFixed(1)}" text-anchor="middle" fill="#c9d1d9" font-size="10">${_escapeHtml(_shortLabel(h.hostname, 13))}</text>
+      </g>`
+    );
+  });
+
+  // 2. Repeaters & their attached devices
+  repPositions.forEach(({ rep, x, y, angle }) => {
+    const isEthBack = String(rep.link_type || "").toLowerCase() === "ethernet";
+    const backColor = !rep.online ? "#f87171" : (isEthBack ? "#34d399" : "#60a5fa");
+    const backDash = isEthBack ? "" : 'stroke-dasharray="6 4"';
+    lines.push(
+      `<line x1="${CX}" y1="${CY}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${backColor}" stroke-width="2.5" ${backDash}/>`
+    );
+    const mx = (CX + x) / 2;
+    const my = (CY + y) / 2;
+    const linkTxt = isEthBack ? "RJ45" : (rep.signal_dbm ? `${rep.signal_dbm} dBm` : "Wi-Fi");
+    lines.push(
+      `<rect x="${(mx - 26).toFixed(1)}" y="${(my - 9).toFixed(1)}" width="52" height="18" rx="9" fill="#0d1117" stroke="${backColor}" stroke-width="1"/>
+       <text x="${mx.toFixed(1)}" y="${(my + 3).toFixed(1)}" text-anchor="middle" fill="${backColor}" font-size="10" font-weight="600">${_escapeHtml(linkTxt)}</text>`
+    );
+
+    const repHosts = activeHosts.filter((h) => h.parent_node_id === rep.id);
+    const satCap = showAll ? repHosts.length : 8;
+    const satShown = repHosts.slice(0, satCap);
+    const spread = Math.PI * 1.15;
+    satShown.forEach((h, sIdx) => {
+      const offset = satShown.length === 1 ? 0 : ((sIdx / (satShown.length - 1)) - 0.5) * spread;
+      const sa = angle + offset;
+      const sx = x + R_SAT_REP * Math.cos(sa);
+      const sy = y + R_SAT_REP * Math.sin(sa);
+      const isEth = h.connection_type === "ethernet";
+      const stroke = h.blocked ? "#f87171" : (isEth ? "#34d399" : "#38bdf8");
+      const dash = isEth ? "" : 'stroke-dasharray="3 3"';
+      lines.push(
+        `<line x1="${x.toFixed(1)}" y1="${y.toFixed(1)}" x2="${sx.toFixed(1)}" y2="${sy.toFixed(1)}" stroke="${stroke}" stroke-opacity="0.55" stroke-width="1.3" ${dash}/>`
+      );
+      const tip = `${h.hostname} • ${h.ipv4 || "—"} • ${h.mac}${h.wifi_standard ? ` • ${h.wifi_standard}` : ""}${h.link_speed_mbps ? ` • ${_formatLinkSpeed(h.link_speed_mbps)}` : ""}${h.rssi_dbm ? ` • ${h.rssi_dbm} dBm` : ""}`;
+      nodes.push(
+        `<g class="star-sat" data-node="repeater" data-rep-id="${_escapeHtml(rep.id)}" data-rep-name="${_escapeHtml(rep.name)}" data-rep-model="${_escapeHtml(rep.model)}" style="cursor:pointer;">
+          <title>${_escapeHtml(tip)}</title>
+          <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="9" fill="#161b22" stroke="${stroke}" stroke-width="1.6"/>
+          <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="3" fill="${stroke}"/>
+          <text x="${sx.toFixed(1)}" y="${(sy + 19).toFixed(1)}" text-anchor="middle" fill="#c9d1d9" font-size="9.5">${_escapeHtml(_shortLabel(h.hostname, 12))}</text>
+        </g>`
+      );
+    });
+
+    const extraCount = repHosts.length - satShown.length;
+    nodes.push(
+      `<g class="rep-card-click" data-rep-id="${_escapeHtml(rep.id)}" data-rep-name="${_escapeHtml(rep.name)}" data-rep-model="${_escapeHtml(rep.model)}" style="cursor:pointer;">
+        <title>${_escapeHtml(rep.name)} (${repHosts.length} appareils) — Cliquer pour ouvrir</title>
+        <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="31" fill="#161b22" stroke="${backColor}" stroke-width="2.4"/>
+        <text x="${x.toFixed(1)}" y="${(y - 3).toFixed(1)}" text-anchor="middle" fill="#f0f6fc" font-size="11" font-weight="700">${_escapeHtml(_shortLabel(rep.name, 11))}</text>
+        <text x="${x.toFixed(1)}" y="${(y + 12).toFixed(1)}" text-anchor="middle" fill="#8b949e" font-size="10">${repHosts.length} app.${extraCount > 0 ? ` (+${extraCount})` : ""}</text>
+      </g>`
+    );
+  });
+
+  // 3. Center Box node
+  const gwExtra = gwDevices.length - gwShown.length;
+  const centerNode = `
+    <g id="mesh-open-box-modal" style="cursor:pointer;">
+      <title>${_escapeHtml(dev.model_name || theme.label)} — Cliquer pour voir les appareils directs</title>
+      <circle cx="${CX}" cy="${CY}" r="48" fill="#0d1117" stroke="${theme.accent}" stroke-width="3"/>
+      <circle cx="${CX}" cy="${CY}" r="54" fill="none" stroke="${theme.accent}" stroke-opacity="0.25" stroke-width="2"/>
+      <text x="${CX}" y="${CY - 8}" text-anchor="middle" fill="#f0f6fc" font-size="12" font-weight="700">${_escapeHtml(_shortLabel(dev.model_name || theme.label, 14))}</text>
+      <text x="${CX}" y="${CY + 8}" text-anchor="middle" fill="${wan.connected ? "#34d399" : "#f87171"}" font-size="10" font-weight="600">${wan.connected ? "● WAN OK" : "● WAN OFF"}</text>
+      <text x="${CX}" y="${CY + 22}" text-anchor="middle" fill="#8b949e" font-size="10">${gwDevices.length} directs${gwExtra > 0 ? ` (+${gwExtra})` : ""}</text>
+    </g>
+  `;
+
+  return `
+    <div style="width:100%;overflow-x:auto;">
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:680px;height:auto;max-height:660px;display:block;margin:0 auto;">
+        ${lines.join("\n")}
+        ${nodes.join("\n")}
+        ${centerNode}
+      </svg>
+    </div>
+  `;
+}
+
 class DomoLinkBoxPanel extends HTMLElement {
   constructor() {
     super();
@@ -151,7 +289,9 @@ class DomoLinkBoxPanel extends HTMLElement {
     this._selectedEntryId = "";
     this._activeTab = "overview";
     this._hostSearch = "";
+    this._searchFocused = false;
     this._hostFilter = "online";
+    this._meshShowAll = false;
     this._showRebootConfirm = false;
     this._nodeModal = null;
     this._modalShowOffline = false;
@@ -324,6 +464,24 @@ class DomoLinkBoxPanel extends HTMLElement {
         .mesh-line { width: 2px; height: 22px; background: rgba(255, 255, 255, 0.18); }
         .mesh-row { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; width: 100%; }
         .mesh-node { min-width: 230px; max-width: 300px; flex: 1 1 230px; }
+        .ac-wrap { position: relative; min-width: 290px; flex: 1 1 290px; max-width: 440px; }
+        .ac-wrap input { width: 100%; box-sizing: border-box; padding-right: 30px; }
+        .ac-clear {
+          position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+          background: transparent; border: none; color: #8b949e; padding: 2px 6px; font-size: 13px;
+        }
+        .ac-list {
+          position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40;
+          background: #161b22; border: 1px solid rgba(255, 255, 255, 0.16);
+          border-radius: 12px; box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
+          max-height: 290px; overflow-y: auto;
+        }
+        .ac-item {
+          display: flex; justify-content: space-between; align-items: center; gap: 10px;
+          padding: 9px 12px; cursor: pointer; border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        }
+        .ac-item:last-child { border-bottom: none; }
+        .ac-item:hover { background: rgba(255, 255, 255, 0.07); }
       </style>
     `;
 
@@ -474,10 +632,45 @@ class DomoLinkBoxPanel extends HTMLElement {
           String(h.mac || "").toLowerCase().includes(q)
         );
       });
+      const acMatches = q
+        ? hosts
+            .filter(
+              (h) =>
+                String(h.hostname || "").toLowerCase().includes(q) ||
+                String(h.ipv4 || "").toLowerCase().includes(q) ||
+                String(h.mac || "").toLowerCase().includes(q)
+            )
+            .sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)))
+            .slice(0, 8)
+        : [];
+      const showAc = this._searchFocused && acMatches.length > 0;
       tabContent = `
         <div class="card">
           <div class="actions" style="justify-content:space-between;margin-bottom:8px;">
-            <input type="search" id="inp-host-search" placeholder="Rechercher nom, IP ou MAC..." value="${_escapeHtml(this._hostSearch)}" />
+            <div class="ac-wrap">
+              <input type="search" id="inp-host-search" autocomplete="off" placeholder="Rechercher nom, IP ou MAC..." value="${_escapeHtml(this._hostSearch)}" />
+              ${this._hostSearch ? '<button class="ac-clear" id="btn-clear-search" title="Effacer">✕</button>' : ""}
+              ${
+                showAc
+                  ? `<div class="ac-list">
+                      ${acMatches
+                        .map(
+                          (h) => `<div class="ac-item" data-val="${_escapeHtml(h.hostname || h.ipv4 || h.mac)}">
+                            <div>
+                              <strong>${_escapeHtml(h.hostname || h.mac)}</strong>
+                              <div class="sub"><code>${_escapeHtml(h.ipv4 || "—")}</code> • <code>${_escapeHtml(h.mac)}</code></div>
+                            </div>
+                            <div style="text-align:right;font-size:12px;">
+                              ${_renderConnBadge(h)}
+                              <div>${h.active ? '<span class="pill-ok">● Actif</span>' : '<span style="color:#6e7681">○ Inactif</span>'}</div>
+                            </div>
+                          </div>`
+                        )
+                        .join("")}
+                    </div>`
+                  : ""
+              }
+            </div>
             <div class="actions">
               <button class="flt-btn ${this._hostFilter === "online" ? "primary" : ""}" data-flt="online">En ligne (${onlineHosts})</button>
               <button class="flt-btn ${this._hostFilter === "wifi" ? "primary" : ""}" data-flt="wifi">Wi-Fi</button>
@@ -686,32 +879,17 @@ class DomoLinkBoxPanel extends HTMLElement {
       `;
     } else if (this._activeTab === "topology") {
       tabContent = `
-        <div class="mesh-tree">
-          <div class="card mesh-node" style="text-align:center;">
-            <div class="kpi-label">Internet (${_escapeHtml((wan.link_type || "WAN").toUpperCase())})</div>
-            <div style="margin-top:6px;">${wan.connected ? '<span class="pill-ok">● Connecté</span>' : '<span class="pill-ko">● Hors ligne</span>'}</div>
-            <div class="kpi-meta">↓ ${_escapeHtml(_formatRate(wan.rate_down_kbps))} • ↑ ${_escapeHtml(_formatRate(wan.rate_up_kbps))}</div>
+        <div class="card">
+          <div class="actions" style="justify-content:space-between;margin-bottom:10px;">
+            <div class="sub" style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
+              <span><strong style="color:#34d399">━</strong> Ethernet / SFP+</span>
+              <span><strong style="color:#38bdf8">┅</strong> Wi-Fi</span>
+              <span><strong style="color:#f87171">●</strong> Hors ligne / Bloqué</span>
+              <span>(Survolez un appareil ou cliquez sur un nœud)</span>
+            </div>
+            <button id="btn-toggle-mesh-all">${this._meshShowAll ? "Vue synthétique" : `Tout afficher (${onlineHosts})`}</button>
           </div>
-          <div class="mesh-line"></div>
-          <div class="card mesh-node clickable-card" id="mesh-open-box-modal" style="border-color:var(--accent);text-align:center;">
-            ${renderHardwareSvg("box", dev.operator, dev.model_name, theme.accent, 48)}
-            <div style="margin-top:6px;"><strong>${_escapeHtml(dev.model_name || theme.label)}</strong></div>
-            <div class="kpi-meta">Wi-Fi : <strong>${directWifiHosts}</strong> • RJ45/SFP : <strong>${directEthHosts}</strong></div>
-            <div class="sub" style="color:var(--accent);margin-top:4px;">Cliquer pour voir les clients ↗</div>
-          </div>
-          ${repeaters.length ? '<div class="mesh-line"></div>' : ""}
-          <div class="mesh-row">
-            ${repeaters
-              .map(
-                (r) => `<div class="card mesh-node clickable-card rep-card-click" data-rep-id="${_escapeHtml(r.id)}" data-rep-name="${_escapeHtml(r.name)}" data-rep-model="${_escapeHtml(r.model)}" style="text-align:center;">
-                  ${renderHardwareSvg("repeater", dev.operator, r.model, theme.accent, 40)}
-                  <div style="margin-top:6px;"><strong>${_escapeHtml(r.name)}</strong></div>
-                  <div class="sub"><span class="badge-link">${_escapeHtml((r.link_type || "unknown").toUpperCase())}</span> ${r.online ? '<span class="pill-ok">● En ligne</span>' : '<span class="pill-ko">● Hors ligne</span>'}</div>
-                  <div class="kpi-meta">Clients : <strong>${_escapeHtml(r.connected_clients ?? 0)}</strong>${r.signal_dbm ? ` • ${_escapeHtml(r.signal_dbm)} dBm` : ""}</div>
-                </div>`
-              )
-              .join("")}
-          </div>
+          ${_renderStarTopology(dev, wan, repeaters, hosts, theme, this._meshShowAll)}
         </div>
       `;
     } else if (this._activeTab === "network") {
@@ -917,8 +1095,25 @@ class DomoLinkBoxPanel extends HTMLElement {
 
     const searchInp = sr.getElementById("inp-host-search");
     if (searchInp) {
+      searchInp.onfocus = () => {
+        if (!this._searchFocused) {
+          this._searchFocused = true;
+          this._render();
+          const nextInp = this.shadowRoot.getElementById("inp-host-search");
+          if (nextInp) nextInp.focus();
+        }
+      };
+      searchInp.onblur = () => {
+        setTimeout(() => {
+          if (this._searchFocused) {
+            this._searchFocused = false;
+            this._render();
+          }
+        }, 120);
+      };
       searchInp.oninput = (e) => {
         this._hostSearch = e.target.value;
+        this._searchFocused = true;
         this._render();
         const nextInp = this.shadowRoot.getElementById("inp-host-search");
         if (nextInp) {
@@ -927,6 +1122,48 @@ class DomoLinkBoxPanel extends HTMLElement {
         }
       };
     }
+
+    sr.querySelectorAll(".ac-item").forEach((item) => {
+      item.onmousedown = (e) => {
+        e.preventDefault();
+        this._hostSearch = item.dataset.val || "";
+        this._searchFocused = false;
+        this._render();
+      };
+    });
+
+    const btnClearSearch = sr.getElementById("btn-clear-search");
+    if (btnClearSearch) {
+      btnClearSearch.onclick = () => {
+        this._hostSearch = "";
+        this._searchFocused = false;
+        this._render();
+      };
+    }
+
+    const btnToggleMeshAll = sr.getElementById("btn-toggle-mesh-all");
+    if (btnToggleMeshAll) {
+      btnToggleMeshAll.onclick = () => {
+        this._meshShowAll = !this._meshShowAll;
+        this._render();
+      };
+    }
+
+    sr.querySelectorAll(".star-sat").forEach((sat) => {
+      sat.onclick = () => {
+        if (sat.dataset.node === "gateway") {
+          this._nodeModal = { type: "gateway" };
+        } else {
+          this._nodeModal = {
+            type: "repeater",
+            id: sat.dataset.repId,
+            name: sat.dataset.repName,
+            model: sat.dataset.repModel,
+          };
+        }
+        this._render();
+      };
+    });
 
     const toggleWifi = () =>
       this._callAdminWs(
