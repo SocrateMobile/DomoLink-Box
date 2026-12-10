@@ -56,6 +56,33 @@ type: custom:domolink-box-card
 title: Ma Box Internet
 ```
 
+---
+
+## Dépannage / Utilisation derrière un routeur tiers (UniFi, pfSense, etc.)
+
+### Pourquoi les noms locaux échouent (`mabbox.bytel.fr`, `mafreebox.freebox.fr`, `livebox.home`) ?
+
+Les box opérateurs utilisent des noms de domaine locaux (`mabbox.bytel.fr`, `mafreebox.freebox.fr`, `livebox.home`) qui ne sont résolus **que par le serveur DNS intégré de la box**.
+
+Lorsque Home Assistant est placé derrière un routeur tiers (**UniFi, pfSense, OPNsense, MikroTik, AdGuard Home, Pi-hole**) ou utilise des serveurs DNS publics (`1.1.1.1`, `8.8.8.8`), la résolution de ces noms locaux échoue (`dns_resolution_failed` / `socket.gaierror`).
+De plus, certaines box — notamment les **Bbox Bouygues** — renvoient une redirection `302` vers `https://mabbox.bytel.fr:443/...` même lorsque vous saisissez leur adresse IP locale (`192.168.1.254`).
+
+### Solutions recommandées
+
+1. **Ajouter le DNS de la box dans Home Assistant OS (via CLI / Terminal SSH)** :
+   ```bash
+   ha dns options --servers dns://192.168.1.254
+   ```
+   *(Adaptez l'adresse IP selon votre box : `192.168.1.254` pour Bbox / Freebox, `192.168.1.1` pour Livebox / SFR Box, ou `192.168.0.254` / `192.168.0.1` selon votre sous-réseau.)*
+
+2. **Configurer une redirection DNS locale (Split DNS / Host override)** sur votre routeur tiers, Pi-hole ou AdGuard Home :
+   - **Bbox** : faire pointer `mabbox.bytel.fr` vers l'IP locale de la Bbox (ex. `192.168.1.254`).
+   - **Freebox** : faire pointer `mafreebox.freebox.fr` vers l'IP locale de la Freebox (ex. `192.168.1.254` ou `192.168.0.254`).
+   - **Livebox** : faire pointer `livebox.home` vers l'IP locale de la Livebox (ex. `192.168.1.1`).
+
+3. **Certificats SSL auto-signés (HTTPS port 443)** :
+   - DomoLink Box désactive automatiquement la vérification stricte des certificats SSL locaux pour tolérer les certificats auto-signés des box (Bbox HTTPS, Livebox récentes, SFR Box 8, Freebox HTTPS). Si vous obtenez une erreur `ssl_error`, vérifiez que le port (`443` en HTTPS, `80` en HTTP) correspond au protocole sélectionné.
+
 ## Licence
 
 MIT — © SocrateMobile

@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 
 import aiohttp
 
@@ -20,7 +21,14 @@ from ..models import (
     WanStatus,
     WifiStatus,
 )
-from .base import BaseBoxDriver, BoxAuthError, BoxDriverError, safe_float, safe_int
+from .base import (
+    BaseBoxDriver,
+    BoxAuthError,
+    BoxDriverError,
+    classify_network_error,
+    safe_float,
+    safe_int,
+)
 
 
 def compute_sfr_auth_hash(
@@ -77,17 +85,52 @@ class SfrBoxDriver(BaseBoxDriver):
         if params:
             query.update(params)
 
+        redirect_location = ""
+        raw = ""
         try:
             async with self._session.request(
                 http_method,
                 f"{self.base_url}/api/1.0/",
                 params=query,
-                ssl=False if self.use_https else None,
+                ssl=False,
+                allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
-                raw = await resp.text()
+                if resp.status in (301, 302, 307, 308):
+                    resp_headers = getattr(resp, "headers", None) or {}
+                    redirect_location = str(
+                        resp_headers.get("Location")
+                        or resp_headers.get("location")
+                        or ""
+                    )
+                else:
+                    raw = await resp.text()
         except Exception as err:
-            raise BoxDriverError(f"SFR Box [{api_method}] connection error: {err}") from err
+            raise classify_network_error(
+                err, f"SFR Box [{api_method}] connection error"
+            ) from err
+
+        if redirect_location:
+            parsed = urlparse(redirect_location)
+            try:
+                async with self._session.request(
+                    http_method,
+                    redirect_location,
+                    params=query if not parsed.query else None,
+                    ssl=False,
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as resp:
+                    raw = await resp.text()
+            except Exception as err:
+                raise classify_network_error(
+                    err, f"SFR Box [{api_method}] redirected connection error"
+                ) from err
+
+            if parsed.hostname:
+                self.host = parsed.hostname
+            if parsed.scheme in ("http", "https"):
+                self.use_https = parsed.scheme == "https"
+                self.port = parsed.port or (443 if self.use_https else 80)
 
         if len(raw) > 262144 or "<rsp" not in raw:
             raise BoxDriverError(f"SFR Box [{api_method}] returned invalid XML")

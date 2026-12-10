@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -24,6 +24,13 @@ SUPPORTED_OPERATORS: dict[str, str] = {
     OP_LIVEBOX: "Livebox (Orange)",
     OP_BBOX: "Bbox (Bouygues Telecom)",
     OP_SFR: "SFR Box (SFR / RED)",
+}
+
+DEFAULT_HOSTS_BY_OP: dict[str, tuple[str, int, bool]] = {
+    OP_FREEBOX: ("mafreebox.freebox.fr", 80, False),
+    OP_LIVEBOX: ("192.168.1.1", 80, False),
+    OP_BBOX: ("mabbox.bytel.fr", 443, True),
+    OP_SFR: ("192.168.1.1", 80, False),
 }
 
 OPERATOR_ACCENTS: dict[str, str] = {

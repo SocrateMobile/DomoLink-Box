@@ -9,10 +9,16 @@
         }
       },
       "manual": {
-        "title": "DomoLink Box — Configuration manuelle",
-        "description": "Choisissez votre opérateur et renseignez l'adresse IP locale de votre box (laissez vide pour l'adresse par défaut).",
+        "title": "DomoLink Box — Configuration manuelle (1/2)",
+        "description": "Sélectionnez votre opérateur Internet pour pré-remplir automatiquement l'adresse, le port et le protocole adaptés.",
         "data": {
-          "operator": "Opérateur",
+          "operator": "Opérateur"
+        }
+      },
+      "manual_connection": {
+        "title": "DomoLink Box — Connexion {operator} (2/2)",
+        "description": "Vérifiez ou adaptez l'adresse de votre box (valeur par défaut : {default_host}), le port et l'option HTTPS.",
+        "data": {
           "host": "Hôte ou adresse IP",
           "port": "Port HTTP/HTTPS",
           "use_https": "Utiliser HTTPS"
@@ -32,7 +38,9 @@
       }
     },
     "error": {
-      "cannot_connect": "Impossible de joindre la box sur le réseau local.",
+      "cannot_connect": "Impossible de joindre la box sur le réseau local. Consultez les journaux Home Assistant pour plus de détails.",
+      "dns_resolution_failed": "Échec de résolution DNS du nom local de la box (ex. mabbox.bytel.fr, mafreebox.freebox.fr, livebox.home). Ce cas est fréquent derrière un routeur tiers (UniFi, pfSense, etc.) ou avec des DNS publics (1.1.1.1 / 8.8.8.8) : utilisez l'IP locale de la box ou ajoutez le DNS de votre box dans Home Assistant / votre routeur.",
+      "ssl_error": "Erreur de certificat SSL/TLS lors de la connexion à la box. Vérifiez l'option HTTPS, le port (80 ou 443) ou l'adresse IP saisie.",
       "invalid_auth": "Authentification refusée : vérifiez le mot de passe administrateur.",
       "pairing_pending": "En attente de validation sur l'écran de la Freebox : appuyez sur OUI puis réessayez.",
       "pairing_denied": "L'autorisation sur la Freebox a expiré ou a été refusée."

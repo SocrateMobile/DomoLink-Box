@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 
+import pytest
+
+from custom_components.domolink_box.drivers.base import BoxDnsError
 from custom_components.domolink_box.drivers.bbox import BboxDriver
 from tests.conftest import FakeClientSession, FakeHttpResponse
 
@@ -59,3 +63,51 @@ def test_bbox_cookie_auth_led_and_reboot() -> None:
 
     asyncio.run(drv.async_set_led(False))
     asyncio.run(drv.async_reboot())
+
+
+def test_bbox_ip_redirect_302_to_mabbox_dns_failure_raises_box_dns_error() -> None:
+    """When Bbox on 192.168.1.254 returns 302 -> https://mabbox.bytel.fr:443/... and DNS fails, raise BoxDnsError."""
+
+    def handler(method: str, url: str, kwargs: dict) -> FakeHttpResponse:
+        assert kwargs.get("ssl") is False
+        if url == "https://192.168.1.254/api/v1/login":
+            return FakeHttpResponse(
+                302,
+                "",
+                headers={"Location": "https://mabbox.bytel.fr:443/api/v1/login"},
+            )
+        if url == "https://mabbox.bytel.fr:443/api/v1/login":
+            raise socket.gaierror(-2, "Name or service not known")
+        return FakeHttpResponse(404, {})
+
+    sess = FakeClientSession(handler)
+    drv = BboxDriver(sess, host="192.168.1.254", port=443, use_https=True, password="secret")  # type: ignore[arg-type]
+
+    with pytest.raises(BoxDnsError) as exc_info:
+        asyncio.run(drv.async_authenticate())
+    assert "mabbox.bytel.fr" in str(exc_info.value)
+
+
+def test_bbox_ip_redirect_302_to_mabbox_succeeds_when_dns_works() -> None:
+    """When Bbox on 192.168.1.254 returns 302 -> https://mabbox.bytel.fr:443/... and DNS resolves, login succeeds."""
+
+    def handler(method: str, url: str, kwargs: dict) -> FakeHttpResponse:
+        assert kwargs.get("ssl") is False
+        if url == "http://192.168.1.254/api/v1/login":
+            return FakeHttpResponse(
+                302,
+                "",
+                headers={"Location": "https://mabbox.bytel.fr:443/api/v1/login"},
+            )
+        if url == "https://mabbox.bytel.fr:443/api/v1/login":
+            assert (kwargs.get("data") or {}).get("password") == "secret"
+            return FakeHttpResponse(200, {}, cookies={"BBOX_ID": "cookie_redir"})
+        return FakeHttpResponse(404, {})
+
+    sess = FakeClientSession(handler)
+    drv = BboxDriver(sess, host="192.168.1.254", port=80, use_https=False, password="secret")  # type: ignore[arg-type]
+
+    asyncio.run(drv.async_authenticate())
+    assert drv.use_https is True
+    assert drv.host == "mabbox.bytel.fr"
+    assert drv.port == 443

@@ -96,3 +96,41 @@ def test_discover_ignores_unrelated_lan_http_servers() -> None:
 
     found = asyncio.run(async_discover_isp_box(FakeClientSession(handler)))  # type: ignore[arg-type]
     assert found == []
+
+
+def test_discover_livebox_https_and_livebox_home() -> None:
+    """Livebox forcing HTTPS (443) on livebox.home is detected with ssl=False and use_https=True."""
+
+    def handler(method: str, url: str, kwargs: dict) -> FakeHttpResponse:
+        assert kwargs.get("ssl") is False
+        if method == "POST" and url == "https://livebox.home/ws":
+            return FakeHttpResponse(
+                200,
+                {"status": {"Manufacturer": "Sagemcom", "ProductClass": "Livebox 7", "SerialNumber": "LB7_HTTPS"}},
+            )
+        return FakeHttpResponse(404, "")
+
+    found = asyncio.run(async_discover_isp_box(FakeClientSession(handler)))  # type: ignore[arg-type]
+    assert len(found) == 1
+    assert found[0].operator == OP_LIVEBOX
+    assert found[0].host == "livebox.home"
+    assert found[0].port == 443
+    assert found[0].use_https is True
+
+
+def test_discover_sfr_box8_https_on_192_168_0_1() -> None:
+    """SFR Box 8 forcing HTTPS (443) on 192.168.0.1 is detected with ssl=False and use_https=True."""
+    xml_body = '<?xml version="1.0"?><rsp stat="ok"><system product_id="SFR-Box-8" mac_addr="11:22:33:44:55:66"/></rsp>'
+
+    def handler(method: str, url: str, kwargs: dict) -> FakeHttpResponse:
+        assert kwargs.get("ssl") is False
+        if url == "https://192.168.0.1/api/1.0/?method=system.getInfo":
+            return FakeHttpResponse(200, xml_body)
+        return FakeHttpResponse(404, "")
+
+    found = asyncio.run(async_discover_isp_box(FakeClientSession(handler)))  # type: ignore[arg-type]
+    assert len(found) == 1
+    assert found[0].operator == OP_SFR
+    assert found[0].host == "192.168.0.1"
+    assert found[0].port == 443
+    assert found[0].use_https is True

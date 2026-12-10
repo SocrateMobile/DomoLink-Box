@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from urllib.parse import urlparse
 
 import aiohttp
 
@@ -17,7 +18,14 @@ from ..models import (
     WanStatus,
     WifiStatus,
 )
-from .base import BaseBoxDriver, BoxAuthError, BoxDriverError, safe_float, safe_int
+from .base import (
+    BaseBoxDriver,
+    BoxAuthError,
+    BoxDriverError,
+    classify_network_error,
+    safe_float,
+    safe_int,
+)
 
 
 class LiveboxDriver(BaseBoxDriver):
@@ -61,19 +69,54 @@ class LiveboxDriver(BaseBoxDriver):
                 "Authorization": "X-Sah-Login",
                 "Accept": "application/json",
             }
+            redirect_location = ""
+            data: Any = None
             try:
                 async with self._session.post(
                     f"{self.base_url}/ws",
                     json=payload,
                     headers=headers,
-                    ssl=False if self.use_https else None,
+                    ssl=False,
+                    allow_redirects=False,
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as resp:
-                    for k, morsel in resp.cookies.items():
-                        self._cookies[k] = morsel.value
-                    data = await resp.json(content_type=None)
+                    if resp.status in (301, 302, 307, 308):
+                        resp_headers = getattr(resp, "headers", None) or {}
+                        redirect_location = str(
+                            resp_headers.get("Location")
+                            or resp_headers.get("location")
+                            or ""
+                        )
+                    else:
+                        for k, morsel in resp.cookies.items():
+                            self._cookies[k] = morsel.value
+                        data = await resp.json(content_type=None)
             except Exception as err:
-                raise BoxDriverError(f"Livebox connection failed: {err}") from err
+                raise classify_network_error(err, "Livebox connection failed") from err
+
+            if redirect_location:
+                parsed = urlparse(redirect_location)
+                try:
+                    async with self._session.post(
+                        redirect_location,
+                        json=payload,
+                        headers=headers,
+                        ssl=False,
+                        timeout=aiohttp.ClientTimeout(total=15),
+                    ) as resp:
+                        for k, morsel in resp.cookies.items():
+                            self._cookies[k] = morsel.value
+                        data = await resp.json(content_type=None)
+                except Exception as err:
+                    raise classify_network_error(
+                        err, f"Livebox redirected connection ({redirect_location}) failed"
+                    ) from err
+
+                if parsed.hostname:
+                    self.host = parsed.hostname
+                if parsed.scheme in ("http", "https"):
+                    self.use_https = parsed.scheme == "https"
+                    self.port = parsed.port or (443 if self.use_https else 80)
 
             if not isinstance(data, dict):
                 raise BoxDriverError("Invalid JSON from Livebox createContext")
@@ -111,13 +154,15 @@ class LiveboxDriver(BaseBoxDriver):
                 json=payload,
                 headers=headers,
                 cookies=self._cookies or None,
-                ssl=False if self.use_https else None,
+                ssl=False,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 status_code = resp.status
                 data = await resp.json(content_type=None)
         except Exception as err:
-            raise BoxDriverError(f"Livebox /ws [{service}:{method}] failed: {err}") from err
+            raise classify_network_error(
+                err, f"Livebox /ws [{service}:{method}] failed"
+            ) from err
 
         if status_code in (401, 403):
             if retry_auth:

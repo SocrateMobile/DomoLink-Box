@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 
+import pytest
+
+from custom_components.domolink_box.drivers.base import BoxDnsError
 from custom_components.domolink_box.drivers.freebox import FreeboxDriver, compute_freebox_hmac
 from tests.conftest import FakeClientSession, FakeHttpResponse
 
@@ -106,3 +110,38 @@ def test_freebox_hmac_and_snapshot_and_relogin() -> None:
 
     asyncio.run(drv.async_set_wifi(False))
     asyncio.run(drv.async_reboot())
+
+
+def test_freebox_https_local_ip_disables_ssl_and_dns_failure_raises_box_dns_error() -> None:
+    """Freebox HTTPS on local IP passes ssl=False; DNS failure on mafreebox.freebox.fr raises BoxDnsError."""
+
+    def https_handler(method: str, url: str, kwargs: dict) -> FakeHttpResponse:
+        assert kwargs.get("ssl") is False
+        assert url == "https://192.168.0.254/api/v11/login/authorize/"
+        return FakeHttpResponse(200, {"success": True, "result": {"app_token": "tok_1", "track_id": 42}})
+
+    app_token, track_id = asyncio.run(
+        FreeboxDriver.async_request_authorization(
+            FakeClientSession(https_handler),  # type: ignore[arg-type]
+            host="192.168.0.254",
+            port=443,
+            use_https=True,
+            api_version="v11",
+        )
+    )
+    assert app_token == "tok_1"
+    assert track_id == 42
+
+    def dns_fail(method: str, url: str, kwargs: dict) -> FakeHttpResponse:
+        raise socket.gaierror(-2, "Name or service not known")
+
+    with pytest.raises(BoxDnsError):
+        asyncio.run(
+            FreeboxDriver.async_request_authorization(
+                FakeClientSession(dns_fail),  # type: ignore[arg-type]
+                host="mafreebox.freebox.fr",
+                port=80,
+                use_https=False,
+                api_version="v11",
+            )
+        )

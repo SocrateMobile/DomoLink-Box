@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import socket
+import ssl
 from typing import Any
 
 import aiohttp
@@ -17,8 +19,96 @@ class BoxAuthError(BoxDriverError):
     """Authentication or permission failure against the ISP router."""
 
 
+class BoxDnsError(BoxDriverError):
+    """DNS resolution failure for a local ISP router hostname."""
+
+
+class BoxSslError(BoxDriverError):
+    """SSL/TLS handshake or certificate error against the ISP router."""
+
+
 class BoxUnsupportedActionError(BoxDriverError):
     """Action not supported by this ISP router hardware/firmware."""
+
+
+def _iter_exception_chain(err: BaseException) -> list[BaseException]:
+    """Walk __cause__, __context__, and aiohttp ClientConnectorError.os_error."""
+    seen: set[int] = set()
+    chain: list[BaseException] = []
+    stack: list[BaseException] = [err]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        chain.append(cur)
+        os_err = getattr(cur, "os_error", None)
+        if isinstance(os_err, BaseException):
+            stack.append(os_err)
+        if cur.__cause__ is not None:
+            stack.append(cur.__cause__)
+        if cur.__context__ is not None:
+            stack.append(cur.__context__)
+    return chain
+
+
+def is_dns_error(err: BaseException) -> bool:
+    """Return True if the exception (or its cause chain) is a DNS resolution failure."""
+    dns_aiohttp_cls = getattr(aiohttp, "ClientConnectorDNSError", None)
+    for exc in _iter_exception_chain(err):
+        if isinstance(exc, (BoxDnsError, socket.gaierror)):
+            return True
+        if dns_aiohttp_cls is not None and isinstance(exc, dns_aiohttp_cls):
+            return True
+        if isinstance(exc, (aiohttp.ClientError, OSError, BoxDriverError)):
+            msg = str(exc).lower()
+            if any(
+                marker in msg
+                for marker in (
+                    "name or service not known",
+                    "nodename nor servname",
+                    "temporary failure in name resolution",
+                    "getaddrinfo failed",
+                    "could not resolve",
+                    "dns",
+                )
+            ):
+                return True
+    return False
+
+
+def is_ssl_error(err: BaseException) -> bool:
+    """Return True if the exception (or its cause chain) is an SSL/TLS error."""
+    ssl_aiohttp_types = tuple(
+        cls
+        for name in (
+            "ClientSSLError",
+            "ClientConnectorSSLError",
+            "ClientConnectorCertificateError",
+            "ServerFingerprintMismatch",
+        )
+        if (cls := getattr(aiohttp, name, None)) is not None
+    )
+    for exc in _iter_exception_chain(err):
+        if isinstance(exc, (BoxSslError, ssl.SSLError)):
+            return True
+        if ssl_aiohttp_types and isinstance(exc, ssl_aiohttp_types):
+            return True
+    return False
+
+
+def classify_network_error(err: BaseException, context: str = "") -> BoxDriverError:
+    """Wrap a network exception into BoxDnsError, BoxSslError, or BoxDriverError."""
+    if isinstance(err, (BoxAuthError, BoxDnsError, BoxSslError)):
+        return err
+    msg = f"{context}: {err}" if context else str(err)
+    if is_dns_error(err):
+        return BoxDnsError(msg)
+    if is_ssl_error(err):
+        return BoxSslError(msg)
+    if isinstance(err, BoxDriverError):
+        return err
+    return BoxDriverError(msg)
 
 
 class BaseBoxDriver(ABC):

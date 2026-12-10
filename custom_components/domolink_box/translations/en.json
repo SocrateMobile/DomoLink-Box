@@ -9,10 +9,16 @@
         }
       },
       "manual": {
-        "title": "DomoLink Box — Manual Configuration",
-        "description": "Choose your ISP operator and enter the local IP address of your router (leave blank for the default address).",
+        "title": "DomoLink Box — Manual Configuration (1/2)",
+        "description": "Select your ISP operator to automatically pre-fill the recommended host, port, and HTTPS settings.",
         "data": {
-          "operator": "ISP Operator",
+          "operator": "ISP Operator"
+        }
+      },
+      "manual_connection": {
+        "title": "DomoLink Box — {operator} Connection (2/2)",
+        "description": "Verify or adjust your router address (default: {default_host}), port, and HTTPS setting.",
+        "data": {
           "host": "Host or IP address",
           "port": "HTTP/HTTPS port",
           "use_https": "Use HTTPS"
@@ -32,7 +38,9 @@
       }
     },
     "error": {
-      "cannot_connect": "Unable to reach the router on the local network.",
+      "cannot_connect": "Unable to reach the router on the local network. Check Home Assistant logs for details.",
+      "dns_resolution_failed": "Failed to resolve the router's local hostname (e.g. mabbox.bytel.fr, mafreebox.freebox.fr, livebox.home). This commonly happens behind a third-party router (UniFi, pfSense, etc.) or with public DNS (1.1.1.1 / 8.8.8.8): use the router's local IP or configure DNS forwarding to your ISP box.",
+      "ssl_error": "SSL/TLS certificate error while connecting to the router. Check the HTTPS option, port (80 or 443), or IP address.",
       "invalid_auth": "Authentication failed: check your admin password.",
       "pairing_pending": "Waiting for validation on the Freebox display: press YES and try again.",
       "pairing_denied": "Freebox authorization timed out or was denied."

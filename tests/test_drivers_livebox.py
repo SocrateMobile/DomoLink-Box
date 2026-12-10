@@ -57,3 +57,23 @@ def test_livebox_ws_context_and_snapshot() -> None:
 
     asyncio.run(drv.async_set_wifi(False, guest=True))
     asyncio.run(drv.async_reboot())
+
+
+def test_livebox_http_to_https_redirect_upgrades_and_disables_ssl_verify() -> None:
+    """Livebox forcing HTTPS redirect on POST /ws preserves POST payload and uses ssl=False."""
+
+    def handler(method: str, url: str, kwargs: dict) -> FakeHttpResponse:
+        assert kwargs.get("ssl") is False
+        if url == "http://192.168.1.1/ws":
+            return FakeHttpResponse(302, "", headers={"Location": "https://192.168.1.1:443/ws"})
+        if url == "https://192.168.1.1:443/ws":
+            return FakeHttpResponse(200, {"status": 0, "data": {"contextID": "ctx_https"}})
+        return FakeHttpResponse(404, {})
+
+    sess = FakeClientSession(handler)
+    drv = LiveboxDriver(sess, host="192.168.1.1", port=80, use_https=False, password="admin_password")  # type: ignore[arg-type]
+
+    asyncio.run(drv.async_authenticate())
+    assert drv.context_id == "ctx_https"
+    assert drv.use_https is True
+    assert drv.port == 443

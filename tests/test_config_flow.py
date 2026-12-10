@@ -2,12 +2,28 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import socket
+import ssl
 import types
+from typing import Any
 
+import pytest
 from homeassistant.config_entries import ConfigEntry
 
 from custom_components.domolink_box.config_flow import DomoLinkBoxConfigFlow
-from custom_components.domolink_box.const import CONF_HOST, CONF_OPERATOR, CONF_PASSWORD, OP_LIVEBOX
+from custom_components.domolink_box.const import (
+    CONF_HOST,
+    CONF_OPERATOR,
+    CONF_PASSWORD,
+    CONF_PORT,
+    CONF_USE_HTTPS,
+    DEFAULT_HOSTS_BY_OP,
+    OP_BBOX,
+    OP_FREEBOX,
+    OP_LIVEBOX,
+    OP_SFR,
+)
 from tests.conftest import FakeClientSession, FakeHttpResponse
 
 
@@ -67,3 +83,100 @@ def test_options_flow_does_not_overwrite_readonly_config_entry() -> None:
     saved = asyncio.run(opt_flow.async_step_init({"scan_interval": 60, "enable_trackers": False, "tracked_macs": []}))
     assert saved["type"] == "create_entry"
     assert saved["data"]["scan_interval"] == 60
+
+
+@pytest.mark.parametrize("operator", [OP_BBOX, OP_FREEBOX, OP_LIVEBOX, OP_SFR])
+def test_manual_flow_prefills_defaults_per_operator(operator: str) -> None:
+    """Selecting an operator in manual step pre-fills host, port, and use_https from DEFAULT_HOSTS_BY_OP."""
+    expected_host, expected_port, expected_https = DEFAULT_HOSTS_BY_OP[operator]
+    flow = DomoLinkBoxConfigFlow()
+    flow.hass = _make_hass_with_session(FakeClientSession(lambda m, u, kw: FakeHttpResponse(404, "")))
+
+    step1 = asyncio.run(flow.async_step_manual())
+    assert step1["type"] == "form"
+    assert step1["step_id"] == "manual"
+
+    step2 = asyncio.run(flow.async_step_manual({CONF_OPERATOR: operator}))
+    assert step2["type"] == "form"
+    assert step2["step_id"] == "manual_connection"
+
+    # Extract defaults from the voluptuous schema
+    defaults = {
+        key.schema: key.default()
+        for key in step2["data_schema"].schema
+    }
+    assert defaults[CONF_HOST] == expected_host
+    assert defaults[CONF_PORT] == expected_port
+    assert defaults[CONF_USE_HTTPS] is expected_https
+
+
+def test_manual_bbox_keeps_443_https_when_only_ip_is_changed() -> None:
+    """Bbox manual config preserves port 443 and HTTPS=True when user only overrides host IP."""
+    flow = DomoLinkBoxConfigFlow()
+    flow.hass = _make_hass_with_session(FakeClientSession(lambda m, u, kw: FakeHttpResponse(404, "")))
+
+    res = asyncio.run(flow.async_step_manual({CONF_OPERATOR: OP_BBOX, CONF_HOST: "192.168.1.254"}))
+    assert res["type"] == "form"
+    assert res["step_id"] == "credentials"
+    assert flow._draft[CONF_HOST] == "192.168.1.254"
+    assert flow._draft[CONF_PORT] == 443
+    assert flow._draft[CONF_USE_HTTPS] is True
+
+
+def test_config_flow_logs_and_classifies_dns_and_ssl_errors(caplog: pytest.LogCaptureFixture) -> None:
+    """_validate_and_create_entry logs warnings and maps DNS/SSL/generic errors to distinct error keys."""
+
+    def dns_fail_handler(method: str, url: str, kwargs: dict) -> FakeHttpResponse:
+        raise socket.gaierror(-2, "Name or service not known")
+
+    flow_dns = DomoLinkBoxConfigFlow()
+    flow_dns.hass = _make_hass_with_session(FakeClientSession(dns_fail_handler))
+    flow_dns._draft = {
+        CONF_OPERATOR: OP_BBOX,
+        CONF_HOST: "mabbox.bytel.fr",
+        CONF_PORT: 443,
+        CONF_USE_HTTPS: True,
+    }
+    with caplog.at_level(logging.WARNING):
+        res_dns = asyncio.run(flow_dns.async_step_credentials({CONF_PASSWORD: "secret"}))
+    assert res_dns["type"] == "form"
+    assert res_dns["errors"]["base"] == "dns_resolution_failed"
+    assert "Échec de connexion à la box (mabbox.bytel.fr:443)" in caplog.text
+
+    caplog.clear()
+
+    def ssl_fail_handler(method: str, url: str, kwargs: dict) -> FakeHttpResponse:
+        raise ssl.SSLCertVerificationError("certificate verify failed")
+
+    flow_ssl = DomoLinkBoxConfigFlow()
+    flow_ssl.hass = _make_hass_with_session(FakeClientSession(ssl_fail_handler))
+    flow_ssl._draft = {
+        CONF_OPERATOR: OP_LIVEBOX,
+        CONF_HOST: "192.168.1.1",
+        CONF_PORT: 443,
+        CONF_USE_HTTPS: True,
+    }
+    with caplog.at_level(logging.WARNING):
+        res_ssl = asyncio.run(flow_ssl.async_step_credentials({CONF_PASSWORD: "secret"}))
+    assert res_ssl["type"] == "form"
+    assert res_ssl["errors"]["base"] == "ssl_error"
+    assert "Échec de connexion à la box (192.168.1.1:443)" in caplog.text
+
+    caplog.clear()
+
+    def generic_fail_handler(method: str, url: str, kwargs: dict) -> FakeHttpResponse:
+        raise ConnectionRefusedError("Connection refused")
+
+    flow_gen = DomoLinkBoxConfigFlow()
+    flow_gen.hass = _make_hass_with_session(FakeClientSession(generic_fail_handler))
+    flow_gen._draft = {
+        CONF_OPERATOR: OP_SFR,
+        CONF_HOST: "192.168.1.1",
+        CONF_PORT: 80,
+        CONF_USE_HTTPS: False,
+    }
+    with caplog.at_level(logging.WARNING):
+        res_gen = asyncio.run(flow_gen.async_step_credentials({CONF_PASSWORD: "secret"}))
+    assert res_gen["type"] == "form"
+    assert res_gen["errors"]["base"] == "cannot_connect"
+    assert "Échec de connexion à la box (192.168.1.1:80)" in caplog.text

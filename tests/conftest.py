@@ -253,9 +253,11 @@ class FakeHttpResponse:
         status: int = 200,
         body: Any = "",
         cookies: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         self.status = status
         self._body = body
+        self.headers = dict(headers or {})
         self.cookies = SimpleCookie()
         for k, v in (cookies or {}).items():
             self.cookies[k] = v

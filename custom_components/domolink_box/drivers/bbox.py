@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 import aiohttp
 
@@ -18,7 +19,16 @@ from ..models import (
     WanStatus,
     WifiStatus,
 )
-from .base import BaseBoxDriver, BoxAuthError, BoxDriverError, safe_float, safe_int
+from .base import (
+    BaseBoxDriver,
+    BoxAuthError,
+    BoxDnsError,
+    BoxDriverError,
+    classify_network_error,
+    is_dns_error,
+    safe_float,
+    safe_int,
+)
 
 
 def _unwrap_bbox(payload: Any) -> dict[str, Any]:
@@ -56,18 +66,55 @@ class BboxDriver(BaseBoxDriver):
 
         async with self._auth_lock:
             url = f"{self.base_url}/api/v1/login"
+            redirect_location: str = ""
             try:
                 async with self._session.post(
                     url,
                     data={"password": self.password, "remember": "1"},
-                    ssl=False if self.use_https else None,
+                    ssl=False,
+                    allow_redirects=False,
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as resp:
                     status = resp.status
-                    for k, morsel in resp.cookies.items():
-                        self._cookies[k] = morsel.value
+                    headers = getattr(resp, "headers", None) or {}
+                    if status in (301, 302, 307, 308):
+                        redirect_location = str(
+                            headers.get("Location") or headers.get("location") or ""
+                        )
+                    else:
+                        for k, morsel in resp.cookies.items():
+                            self._cookies[k] = morsel.value
             except Exception as err:
-                raise BoxDriverError(f"Bbox login failed: {err}") from err
+                raise classify_network_error(err, "Bbox login failed") from err
+
+            if redirect_location:
+                parsed = urlparse(redirect_location)
+                target_host = parsed.hostname or redirect_location
+                try:
+                    async with self._session.post(
+                        redirect_location,
+                        data={"password": self.password, "remember": "1"},
+                        ssl=False,
+                        timeout=aiohttp.ClientTimeout(total=15),
+                    ) as resp:
+                        status = resp.status
+                        for k, morsel in resp.cookies.items():
+                            self._cookies[k] = morsel.value
+                except Exception as err:
+                    if is_dns_error(err):
+                        raise BoxDnsError(
+                            f"Bbox redirected to {target_host} ({redirect_location}), "
+                            f"but DNS resolution of {target_host} failed: {err}"
+                        ) from err
+                    raise classify_network_error(
+                        err, f"Bbox redirected login ({redirect_location}) failed"
+                    ) from err
+
+                if parsed.hostname:
+                    self.host = parsed.hostname
+                if parsed.scheme in ("http", "https"):
+                    self.use_https = parsed.scheme == "https"
+                    self.port = parsed.port or (443 if self.use_https else 80)
 
             if status not in (200, 204):
                 raise BoxAuthError(f"Bbox rejected admin password (HTTP {status})")
@@ -94,7 +141,7 @@ class BboxDriver(BaseBoxDriver):
                 data=data,
                 params=params,
                 cookies=self._cookies or None,
-                ssl=False if self.use_https else None,
+                ssl=False,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 status = resp.status
@@ -121,7 +168,7 @@ class BboxDriver(BaseBoxDriver):
         except (BoxAuthError, BoxDriverError):
             raise
         except Exception as err:
-            raise BoxDriverError(f"Bbox [{method} {path}] error: {err}") from err
+            raise classify_network_error(err, f"Bbox [{method} {path}] error") from err
 
     async def _optional_get(self, path: str) -> dict[str, Any]:
         try:
@@ -154,7 +201,7 @@ class BboxDriver(BaseBoxDriver):
         device = BoxDeviceInfo(
             operator=OP_BBOX,
             model_name=str(dev.get("modelname") or "Bouygues Bbox"),
-            firmware_version=str(dev.get("mainfirmwareversion") or dev.get(" runningfirmwareversion") or ""),
+            firmware_version=str(dev.get("mainfirmwareversion") or dev.get("runningfirmwareversion") or ""),
             serial_or_uid=str(dev.get("serialnumber") or "bbox"),
             uptime_seconds=safe_int(dev.get("uptime")),
             cpu_temp_c=round(cpu_temp, 1) if cpu_temp > -100 else None,

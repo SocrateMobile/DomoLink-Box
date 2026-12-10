@@ -56,3 +56,30 @@ def test_sfr_hmac_xml_auth_and_snapshot() -> None:
 
     asyncio.run(drv.async_set_wifi(False))
     asyncio.run(drv.async_reboot())
+
+
+def test_sfr_box8_http_to_https_redirect_on_192_168_0_1() -> None:
+    """SFR Box 8 redirecting HTTP -> HTTPS self-signed on 192.168.0.1 succeeds with ssl=False."""
+
+    def handler(method: str, url: str, kwargs: dict) -> FakeHttpResponse:
+        assert kwargs.get("ssl") is False
+        if url == "http://192.168.0.1/api/1.0/":
+            return FakeHttpResponse(
+                302,
+                "",
+                headers={"Location": "https://192.168.0.1:443/api/1.0/?method=system.getInfo"},
+            )
+        if url.startswith("https://192.168.0.1:443/api/1.0/"):
+            return FakeHttpResponse(
+                200,
+                '<rsp stat="ok"><system product_id="SFR-Box-8" mac_addr="AA:BB:CC:DD:EE:FF" uptime="100"/></rsp>',
+            )
+        return FakeHttpResponse(404, "")
+
+    sess = FakeClientSession(handler)
+    drv = SfrBoxDriver(sess, host="192.168.0.1", port=80, use_https=False)  # type: ignore[arg-type]
+
+    root = asyncio.run(drv._xml_call("system.getInfo", require_auth=False))
+    assert root.attrib.get("stat") == "ok"
+    assert drv.use_https is True
+    assert drv.port == 443

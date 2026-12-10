@@ -18,9 +18,11 @@ _LOGGER = logging.getLogger(__name__)
 DEFAULT_CANDIDATE_HOSTS: tuple[str, ...] = (
     "mafreebox.freebox.fr",
     "mabbox.bytel.fr",
+    "livebox.home",
     "192.168.1.254",
     "192.168.1.1",
     "192.168.0.254",
+    "192.168.0.1",
 )
 
 
@@ -45,34 +47,51 @@ class DiscoveredBox:
 async def _probe_freebox(
     session: aiohttp.ClientSession, host: str, timeout: aiohttp.ClientTimeout
 ) -> DiscoveredBox | None:
-    """Probe Freebox /api_version endpoint."""
-    url = f"http://{host}/api_version"
-    try:
-        async with session.get(url, timeout=timeout, allow_redirects=True) as resp:
-            if resp.status != 200:
-                return None
-            raw = await resp.text()
-            data: dict[str, Any] = json.loads(raw)
-    except Exception:
-        return None
+    """Probe Freebox /api_version endpoint over HTTP and HTTPS (self-signed tolerated)."""
 
-    if not isinstance(data, dict):
-        return None
-    uid = str(data.get("uid") or "").strip()
-    box_model = str(data.get("box_model_name") or data.get("box_model") or "").strip()
-    if not uid and "freebox" not in box_model.lower() and "api_domain" not in data:
-        return None
+    async def _try_one(scheme: str, port: int) -> DiscoveredBox | None:
+        url = f"{scheme}://{host}/api_version"
+        try:
+            async with session.get(
+                url,
+                timeout=timeout,
+                allow_redirects=True,
+                ssl=False,
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                raw = await resp.text()
+                data: dict[str, Any] = json.loads(raw)
+        except Exception:
+            return None
 
-    api_ver = str(data.get("api_version") or "11.0").split(".")[0]
-    return DiscoveredBox(
-        operator=OP_FREEBOX,
-        host=host,
-        port=80,
-        use_https=False,
-        model_name=box_model or "Freebox",
-        unique_hint=uid or f"freebox_{host}",
-        api_version=f"v{api_ver}",
+        if not isinstance(data, dict):
+            return None
+        uid = str(data.get("uid") or "").strip()
+        box_model = str(data.get("box_model_name") or data.get("box_model") or "").strip()
+        if not uid and "freebox" not in box_model.lower() and "api_domain" not in data:
+            return None
+
+        api_ver = str(data.get("api_version") or "11.0").split(".")[0]
+        return DiscoveredBox(
+            operator=OP_FREEBOX,
+            host=host,
+            port=port,
+            use_https=(scheme == "https"),
+            model_name=box_model or "Freebox",
+            unique_hint=uid or f"freebox_{host}",
+            api_version=f"v{api_ver}",
+        )
+
+    attempts = await asyncio.gather(
+        _try_one("http", 80),
+        _try_one("https", 443),
+        return_exceptions=True,
     )
+    for res in attempts:
+        if isinstance(res, DiscoveredBox):
+            return res
+    return None
 
 
 async def _probe_bbox(
@@ -86,7 +105,7 @@ async def _probe_bbox(
             async with session.get(
                 url,
                 timeout=timeout,
-                ssl=False if scheme == "https" else None,
+                ssl=False,
             ) as resp:
                 if resp.status != 200:
                     return None
@@ -130,8 +149,7 @@ async def _probe_bbox(
 async def _probe_livebox(
     session: aiohttp.ClientSession, host: str, timeout: aiohttp.ClientTimeout
 ) -> DiscoveredBox | None:
-    """Probe Orange Livebox SoftAtHome /ws endpoint."""
-    url = f"http://{host}/ws"
+    """Probe Orange Livebox SoftAtHome /ws endpoint over HTTP and HTTPS (self-signed tolerated)."""
     headers = {
         "Content-Type": "application/x-sah-ws-4-call+json",
         "Accept": "application/json",
@@ -141,93 +159,124 @@ async def _probe_livebox(
         "method": "get",
         "parameters": {},
     }
-    try:
-        async with session.post(url, json=payload, headers=headers, timeout=timeout) as resp:
-            raw = await resp.text()
-            if resp.status not in (200, 401, 403):
-                return None
-            data = json.loads(raw)
-    except Exception:
+
+    async def _try_one(scheme: str, port: int) -> DiscoveredBox | None:
+        url = f"{scheme}://{host}/ws"
+        try:
+            async with session.post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=timeout,
+                ssl=False,
+            ) as resp:
+                raw = await resp.text()
+                if resp.status not in (200, 401, 403):
+                    return None
+                data = json.loads(raw)
+        except Exception:
+            return None
+
+        if not isinstance(data, dict):
+            return None
+
+        status = data.get("status")
+        if isinstance(status, dict):
+            prod = str(
+                status.get("ProductClass")
+                or status.get("ModelName")
+                or ""
+            ).strip()
+            mfr = str(status.get("Manufacturer") or "").strip()
+            serial = str(status.get("SerialNumber") or f"livebox_{host}").strip()
+            if prod or mfr.lower() in ("sagemcom", "arcadyan", "orange", "sercomm"):
+                label = prod if "livebox" in prod.lower() else f"Livebox {prod}".strip()
+                return DiscoveredBox(
+                    operator=OP_LIVEBOX,
+                    host=host,
+                    port=port,
+                    use_https=(scheme == "https"),
+                    model_name=label or "Orange Livebox",
+                    unique_hint=serial,
+                )
+
+        # Some newer Livebox firmwares return a SAH error envelope on unauthenticated DeviceInfo:get
+        result = data.get("result")
+        if isinstance(result, dict) and isinstance(result.get("errors"), list):
+            err_blob = json.dumps(result["errors"]).lower()
+            if "sah" in err_blob or "permission" in err_blob or "access denied" in err_blob:
+                return DiscoveredBox(
+                    operator=OP_LIVEBOX,
+                    host=host,
+                    port=port,
+                    use_https=(scheme == "https"),
+                    model_name="Orange Livebox",
+                    unique_hint=f"livebox_{host}",
+                )
         return None
 
-    if not isinstance(data, dict):
-        return None
-
-    status = data.get("status")
-    if isinstance(status, dict):
-        prod = str(
-            status.get("ProductClass")
-            or status.get("ModelName")
-            or ""
-        ).strip()
-        mfr = str(status.get("Manufacturer") or "").strip()
-        serial = str(status.get("SerialNumber") or f"livebox_{host}").strip()
-        if prod or mfr.lower() in ("sagemcom", "arcadyan", "orange", "sercomm"):
-            label = prod if "livebox" in prod.lower() else f"Livebox {prod}".strip()
-            return DiscoveredBox(
-                operator=OP_LIVEBOX,
-                host=host,
-                port=80,
-                use_https=False,
-                model_name=label or "Orange Livebox",
-                unique_hint=serial,
-            )
-
-    # Some newer Livebox firmwares return a SAH error envelope on unauthenticated DeviceInfo:get
-    result = data.get("result")
-    if isinstance(result, dict) and isinstance(result.get("errors"), list):
-        err_blob = json.dumps(result["errors"]).lower()
-        if "sah" in err_blob or "permission" in err_blob or "access denied" in err_blob:
-            return DiscoveredBox(
-                operator=OP_LIVEBOX,
-                host=host,
-                port=80,
-                use_https=False,
-                model_name="Orange Livebox",
-                unique_hint=f"livebox_{host}",
-            )
+    attempts = await asyncio.gather(
+        _try_one("http", 80),
+        _try_one("https", 443),
+        return_exceptions=True,
+    )
+    for res in attempts:
+        if isinstance(res, DiscoveredBox):
+            return res
     return None
 
 
 async def _probe_sfr(
     session: aiohttp.ClientSession, host: str, timeout: aiohttp.ClientTimeout
 ) -> DiscoveredBox | None:
-    """Probe SFR Box XML /api/1.0/?method=system.getInfo endpoint."""
-    url = f"http://{host}/api/1.0/?method=system.getInfo"
-    try:
-        async with session.get(url, timeout=timeout) as resp:
-            if resp.status != 200:
-                return None
-            raw = await resp.text()
-    except Exception:
-        return None
+    """Probe SFR Box XML /api/1.0/?method=system.getInfo over HTTP and HTTPS (NB6 & Box 8)."""
 
-    if "<rsp" not in raw or len(raw) > 65536:
-        return None
+    async def _try_one(scheme: str, port: int) -> DiscoveredBox | None:
+        url = f"{scheme}://{host}/api/1.0/?method=system.getInfo"
+        try:
+            async with session.get(url, timeout=timeout, ssl=False) as resp:
+                if resp.status != 200:
+                    return None
+                raw = await resp.text()
+        except Exception:
+            return None
 
-    try:
-        root = ET.fromstring(raw)
-    except ET.ParseError:
-        return None
+        if "<rsp" not in raw or len(raw) > 65536:
+            return None
 
-    if root.tag != "rsp" or root.attrib.get("stat") != "ok":
-        return None
+        try:
+            root = ET.fromstring(raw)
+        except ET.ParseError:
+            return None
 
-    sys_el = root.find("system")
-    if sys_el is None:
-        return None
+        if root.tag != "rsp" or root.attrib.get("stat") != "ok":
+            return None
 
-    product_id = str(sys_el.attrib.get("product_id") or "SFR Box").strip()
-    mac = str(sys_el.attrib.get("mac_addr") or f"sfr_{host}").strip()
-    model = f"SFR Box ({product_id})" if not product_id.lower().startswith("sfr") else product_id
-    return DiscoveredBox(
-        operator=OP_SFR,
-        host=host,
-        port=80,
-        use_https=False,
-        model_name=model,
-        unique_hint=mac,
+        sys_el = root.find("system")
+        if sys_el is None:
+            return None
+
+        product_id = str(sys_el.attrib.get("product_id") or "SFR Box").strip()
+        mac = str(sys_el.attrib.get("mac_addr") or f"sfr_{host}").strip()
+        model = f"SFR Box ({product_id})" if not product_id.lower().startswith("sfr") else product_id
+        return DiscoveredBox(
+            operator=OP_SFR,
+            host=host,
+            port=port,
+            use_https=(scheme == "https"),
+            model_name=model,
+            unique_hint=mac,
+        )
+
+    attempts = await asyncio.gather(
+        _try_one("http", 80),
+        _try_one("https", 443),
+        return_exceptions=True,
     )
+    for res in attempts:
+        if isinstance(res, DiscoveredBox):
+            return res
+    return None
 
 
 async def async_discover_isp_box(

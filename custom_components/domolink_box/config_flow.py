@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import logging
+import socket
+import ssl
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 
 from homeassistant import config_entries
@@ -32,6 +35,7 @@ from .const import (
     CONF_USERNAME,
     CONF_USE_HTTPS,
     DEFAULT_ENABLE_TRACKERS,
+    DEFAULT_HOSTS_BY_OP,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     FREEBOX_APP_ID,
@@ -45,18 +49,29 @@ from .const import (
 )
 from .coordinator import DomoLinkBoxCoordinator
 from .discovery import DiscoveredBox, async_discover_isp_box
-from .drivers import BoxAuthError, BoxDriverError, FreeboxDriver, create_box_driver
+from .drivers import (
+    BoxAuthError,
+    BoxDnsError,
+    BoxDriverError,
+    BoxSslError,
+    FreeboxDriver,
+    create_box_driver,
+    is_dns_error,
+    is_ssl_error,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 MANUAL_CHOICE = "__manual__"
 
-DEFAULT_HOSTS_BY_OP: dict[str, tuple[str, int, bool]] = {
-    OP_FREEBOX: ("mafreebox.freebox.fr", 80, False),
-    OP_LIVEBOX: ("192.168.1.1", 80, False),
-    OP_BBOX: ("mabbox.bytel.fr", 443, True),
-    OP_SFR: ("192.168.1.1", 80, False),
-}
+
+def _error_key_for_exception(err: BaseException) -> str:
+    """Map a network/driver exception to a localized config flow error key."""
+    if isinstance(err, BoxDnsError) or is_dns_error(err):
+        return "dns_resolution_failed"
+    if isinstance(err, BoxSslError) or is_ssl_error(err):
+        return "ssl_error"
+    return "cannot_connect"
 
 
 class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -124,16 +139,56 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_manual(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Manual selection of ISP operator, host/IP, port, and HTTPS."""
+        """Manual step 1: select ISP operator before pre-filling connection defaults."""
         errors: dict[str, str] = {}
         if user_input is not None:
             op = str(user_input[CONF_OPERATOR])
-            default_host, default_port, default_https = DEFAULT_HOSTS_BY_OP.get(
-                op, ("192.168.1.1", 80, False)
-            )
-            host = str(user_input.get(CONF_HOST) or default_host).strip()
-            use_https = bool(user_input.get(CONF_USE_HTTPS, default_https))
-            port = int(user_input.get(CONF_PORT) or (443 if use_https else default_port))
+            self._draft[CONF_OPERATOR] = op
+
+            # Support direct submission with connection fields if provided programmatically
+            if any(k in user_input for k in (CONF_HOST, CONF_PORT, CONF_USE_HTTPS)):
+                return await self.async_step_manual_connection(user_input)
+
+            return await self.async_step_manual_connection()
+
+        op_options = [
+            selector.SelectOptionDict(value=k, label=v)
+            for k, v in SUPPORTED_OPERATORS.items()
+        ]
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_OPERATOR,
+                    default=str(self._draft.get(CONF_OPERATOR) or OP_LIVEBOX),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=op_options,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(step_id="manual", data_schema=schema, errors=errors)
+
+    async def async_step_manual_connection(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Manual step 2: host/IP, port, and HTTPS pre-filled from DEFAULT_HOSTS_BY_OP."""
+        errors: dict[str, str] = {}
+        op = str(self._draft.get(CONF_OPERATOR) or OP_LIVEBOX)
+        default_host, default_port, default_https = DEFAULT_HOSTS_BY_OP.get(
+            op, ("192.168.1.1", 80, False)
+        )
+
+        if user_input is not None:
+            host = str(user_input.get(CONF_HOST) or "").strip() or default_host
+            raw_https = user_input.get(CONF_USE_HTTPS)
+            use_https = default_https if raw_https is None else bool(raw_https)
+            raw_port = user_input.get(CONF_PORT)
+            if raw_port is None or str(raw_port).strip() == "":
+                port = 443 if use_https else default_port
+            else:
+                port = int(raw_port)
 
             self._draft = {
                 CONF_OPERATOR: op,
@@ -145,26 +200,24 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
             return await self._route_auth_step()
 
-        op_options = [
-            selector.SelectOptionDict(value=k, label=v)
-            for k, v in SUPPORTED_OPERATORS.items()
-        ]
         schema = vol.Schema(
             {
-                vol.Required(CONF_OPERATOR, default=OP_LIVEBOX): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=op_options,
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                vol.Optional(CONF_HOST, default=""): str,
-                vol.Optional(CONF_PORT, default=80): vol.All(
+                vol.Optional(CONF_HOST, default=default_host): str,
+                vol.Optional(CONF_PORT, default=default_port): vol.All(
                     vol.Coerce(int), vol.Range(min=1, max=65535)
                 ),
-                vol.Optional(CONF_USE_HTTPS, default=False): bool,
+                vol.Optional(CONF_USE_HTTPS, default=default_https): bool,
             }
         )
-        return self.async_show_form(step_id="manual", data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id="manual_connection",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={
+                "operator": SUPPORTED_OPERATORS.get(op, op),
+                "default_host": default_host,
+            },
+        )
 
     async def _route_auth_step(self) -> ConfigFlowResult:
         if self._draft.get(CONF_OPERATOR) == OP_FREEBOX:
@@ -190,9 +243,11 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._draft[CONF_APP_ID] = FREEBOX_APP_ID
                 self._draft[CONF_APP_TOKEN] = app_token
                 self._freebox_track_id = track_id
-            except BoxDriverError as err:
-                _LOGGER.warning("Freebox pairing start failed: %s", err)
-                errors["base"] = "cannot_connect"
+            except (BoxDriverError, aiohttp.ClientError, socket.gaierror, ssl.SSLError) as err:
+                _LOGGER.warning(
+                    "Échec de connexion à la box (%s:%s) : %s", host, port, err
+                )
+                errors["base"] = _error_key_for_exception(err)
                 return self.async_show_form(
                     step_id="freebox_link",
                     data_schema=vol.Schema({}),
@@ -205,8 +260,17 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 status = await FreeboxDriver.async_check_authorization(
                     session, host, port, use_https, api_ver, self._freebox_track_id
                 )
-            except BoxDriverError:
-                status = "error"
+            except (BoxDriverError, aiohttp.ClientError, socket.gaierror, ssl.SSLError) as err:
+                _LOGGER.warning(
+                    "Échec de connexion à la box (%s:%s) : %s", host, port, err
+                )
+                errors["base"] = _error_key_for_exception(err)
+                return self.async_show_form(
+                    step_id="freebox_link",
+                    data_schema=vol.Schema({}),
+                    errors=errors,
+                    description_placeholders={"host": host},
+                )
 
             if status == "granted":
                 return await self._validate_and_create_entry(errors, step_id="freebox_link")
@@ -262,14 +326,31 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Verify connection + auth against the box and create the ConfigEntry."""
         session = async_get_clientsession(self.hass, verify_ssl=False)
         driver = create_box_driver(session, self._draft)
+        host = str(self._draft.get(CONF_HOST) or "")
+        port = int(self._draft.get(CONF_PORT) or 0)
+        placeholders = {"host": host} if step_id == "freebox_link" else None
         try:
             snap = await driver.async_fetch_snapshot()
-        except BoxAuthError:
+        except BoxAuthError as err:
+            _LOGGER.warning(
+                "Échec d'authentification à la box (%s:%s) : %s", host, port, err
+            )
             errors["base"] = "invalid_auth"
-            return self.async_show_form(step_id=step_id, data_schema=vol.Schema({}), errors=errors)
-        except BoxDriverError:
-            errors["base"] = "cannot_connect"
-            return self.async_show_form(step_id=step_id, data_schema=vol.Schema({}), errors=errors)
+            return self.async_show_form(
+                step_id=step_id,
+                data_schema=vol.Schema({}),
+                errors=errors,
+                description_placeholders=placeholders,
+            )
+        except (BoxDriverError, aiohttp.ClientError, socket.gaierror, ssl.SSLError) as err:
+            _LOGGER.warning("Échec de connexion à la box (%s:%s) : %s", host, port, err)
+            errors["base"] = _error_key_for_exception(err)
+            return self.async_show_form(
+                step_id=step_id,
+                data_schema=vol.Schema({}),
+                errors=errors,
+                description_placeholders=placeholders,
+            )
 
         serial = snap.device.serial_or_uid or str(self._draft.get(CONF_SERIAL) or self._draft[CONF_HOST])
         unique_id = f"{self._draft[CONF_OPERATOR]}_{serial}".lower()

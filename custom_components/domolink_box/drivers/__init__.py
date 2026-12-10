@@ -16,13 +16,24 @@ from ..const import (
     CONF_PORT,
     CONF_USERNAME,
     CONF_USE_HTTPS,
+    DEFAULT_HOSTS_BY_OP,
     FREEBOX_APP_ID,
     OP_BBOX,
     OP_FREEBOX,
     OP_LIVEBOX,
     OP_SFR,
 )
-from .base import BaseBoxDriver, BoxAuthError, BoxDriverError, BoxUnsupportedActionError
+from .base import (
+    BaseBoxDriver,
+    BoxAuthError,
+    BoxDnsError,
+    BoxDriverError,
+    BoxSslError,
+    BoxUnsupportedActionError,
+    classify_network_error,
+    is_dns_error,
+    is_ssl_error,
+)
 from .bbox import BboxDriver
 from .freebox import FreeboxDriver
 from .livebox import LiveboxDriver
@@ -32,12 +43,17 @@ __all__ = [
     "BaseBoxDriver",
     "BboxDriver",
     "BoxAuthError",
+    "BoxDnsError",
     "BoxDriverError",
+    "BoxSslError",
     "BoxUnsupportedActionError",
     "FreeboxDriver",
     "LiveboxDriver",
     "SfrBoxDriver",
+    "classify_network_error",
     "create_box_driver",
+    "is_dns_error",
+    "is_ssl_error",
 ]
 
 
@@ -46,10 +62,17 @@ def create_box_driver(
 ) -> BaseBoxDriver:
     """Instantiate the appropriate ISP router driver from ConfigEntry data."""
     operator = str(config.get(CONF_OPERATOR) or "").lower()
-    host = str(config.get(CONF_HOST) or "")
-    use_https = bool(config.get(CONF_USE_HTTPS, operator == OP_BBOX))
-    default_port = 443 if use_https else 80
-    port = int(config.get(CONF_PORT) or default_port)
+    default_host, default_port, default_https = DEFAULT_HOSTS_BY_OP.get(
+        operator, ("192.168.1.1", 80, False)
+    )
+    host = str(config.get(CONF_HOST) or default_host)
+    use_https = (
+        bool(config[CONF_USE_HTTPS])
+        if CONF_USE_HTTPS in config and config[CONF_USE_HTTPS] is not None
+        else default_https
+    )
+    fallback_port = 443 if use_https else default_port
+    port = int(config.get(CONF_PORT) or fallback_port)
 
     if operator == OP_FREEBOX:
         return FreeboxDriver(

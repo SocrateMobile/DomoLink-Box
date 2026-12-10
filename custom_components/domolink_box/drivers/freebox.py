@@ -26,7 +26,14 @@ from ..models import (
     WanStatus,
     WifiStatus,
 )
-from .base import BaseBoxDriver, BoxAuthError, BoxDriverError, safe_float, safe_int
+from .base import (
+    BaseBoxDriver,
+    BoxAuthError,
+    BoxDriverError,
+    classify_network_error,
+    safe_float,
+    safe_int,
+)
 
 
 def compute_freebox_hmac(app_token: str, challenge: str) -> str:
@@ -75,8 +82,10 @@ class FreeboxDriver(BaseBoxDriver):
     ) -> tuple[str, int]:
         """Start physical pairing on the Freebox LCD display; returns (app_token, track_id)."""
         scheme = "https" if use_https else "http"
+        default_port = 443 if use_https else 80
+        host_part = f"{host}:{port}" if port and port != default_port else host
         ver = api_version if api_version.startswith("v") else f"v{api_version}"
-        url = f"{scheme}://{host}:{port}/api/{ver}/login/authorize/"
+        url = f"{scheme}://{host_part}/api/{ver}/login/authorize/"
         payload = {
             "app_id": FREEBOX_APP_ID,
             "app_name": FREEBOX_APP_NAME,
@@ -87,12 +96,12 @@ class FreeboxDriver(BaseBoxDriver):
             async with session.post(
                 url,
                 json=payload,
-                ssl=False if use_https else None,
+                ssl=False,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 data = await resp.json()
         except Exception as err:
-            raise BoxDriverError(f"Freebox authorize request failed: {err}") from err
+            raise classify_network_error(err, "Freebox authorize request failed") from err
 
         if not isinstance(data, dict) or not data.get("success"):
             raise BoxDriverError(f"Freebox authorize rejected: {data}")
@@ -114,17 +123,19 @@ class FreeboxDriver(BaseBoxDriver):
     ) -> str:
         """Check Freebox LCD authorization status: pending, granted, denied, timeout, unknown."""
         scheme = "https" if use_https else "http"
+        default_port = 443 if use_https else 80
+        host_part = f"{host}:{port}" if port and port != default_port else host
         ver = api_version if api_version.startswith("v") else f"v{api_version}"
-        url = f"{scheme}://{host}:{port}/api/{ver}/login/authorize/{track_id}"
+        url = f"{scheme}://{host_part}/api/{ver}/login/authorize/{track_id}"
         try:
             async with session.get(
                 url,
-                ssl=False if use_https else None,
+                ssl=False,
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 data = await resp.json()
         except Exception as err:
-            raise BoxDriverError(f"Freebox track check failed: {err}") from err
+            raise classify_network_error(err, "Freebox track check failed") from err
 
         if not isinstance(data, dict) or not data.get("success"):
             return "unknown"
@@ -176,13 +187,15 @@ class FreeboxDriver(BaseBoxDriver):
                 self._api_url(path),
                 json=json_body,
                 headers=headers,
-                ssl=False if self.use_https else None,
+                ssl=False,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 status = resp.status
                 data = await resp.json(content_type=None)
         except Exception as err:
-            raise BoxDriverError(f"Freebox request [{method} {path}] failed: {err}") from err
+            raise classify_network_error(
+                err, f"Freebox request [{method} {path}] failed"
+            ) from err
 
         if not isinstance(data, dict):
             raise BoxDriverError(f"Freebox invalid JSON on {path} (HTTP {status})")
