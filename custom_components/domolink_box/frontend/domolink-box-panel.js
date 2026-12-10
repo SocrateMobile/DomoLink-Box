@@ -320,6 +320,7 @@ class DomoLinkBoxPanel extends HTMLElement {
     this._activeTab = "overview";
     this._hostSearch = "";
     this._searchFocused = false;
+    this._acIndex = -1;
     this._hostFilter = "online";
     this._meshShowAll = false;
     this._showRebootConfirm = false;
@@ -516,7 +517,8 @@ class DomoLinkBoxPanel extends HTMLElement {
           padding: 9px 12px; cursor: pointer; border-bottom: 1px solid rgba(255, 255, 255, 0.05);
         }
         .ac-item:last-child { border-bottom: none; }
-        .ac-item:hover { background: rgba(255, 255, 255, 0.07); }
+        .ac-item:hover, .ac-item.selected { background: rgba(255, 255, 255, 0.09); }
+        .ac-item.selected { border-left: 3px solid var(--accent); }
       </style>
     `;
 
@@ -705,56 +707,13 @@ class DomoLinkBoxPanel extends HTMLElement {
         </div>
       `;
     } else if (this._activeTab === "hosts") {
-      const q = this._hostSearch.trim().toLowerCase();
-      const filtered = hosts.filter((h) => {
-        if (this._hostFilter === "online" && !h.active) return false;
-        if (this._hostFilter === "wifi" && h.connection_type !== "wifi") return false;
-        if (this._hostFilter === "ethernet" && h.connection_type !== "ethernet") return false;
-        if (!q) return true;
-        return (
-          String(h.hostname || "").toLowerCase().includes(q) ||
-          String(h.ipv4 || "").toLowerCase().includes(q) ||
-          String(h.mac || "").toLowerCase().includes(q)
-        );
-      });
-      const acMatches = q
-        ? hosts
-            .filter(
-              (h) =>
-                String(h.hostname || "").toLowerCase().includes(q) ||
-                String(h.ipv4 || "").toLowerCase().includes(q) ||
-                String(h.mac || "").toLowerCase().includes(q)
-            )
-            .sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)))
-            .slice(0, 8)
-        : [];
-      const showAc = this._searchFocused && acMatches.length > 0;
       tabContent = `
         <div class="card">
           <div class="actions" style="justify-content:space-between;margin-bottom:8px;">
             <div class="ac-wrap">
-              <input type="search" id="inp-host-search" autocomplete="off" placeholder="Rechercher nom, IP ou MAC..." value="${_escapeHtml(this._hostSearch)}" />
-              ${this._hostSearch ? '<button class="ac-clear" id="btn-clear-search" title="Effacer">✕</button>' : ""}
-              ${
-                showAc
-                  ? `<div class="ac-list">
-                      ${acMatches
-                        .map(
-                          (h) => `<div class="ac-item" data-val="${_escapeHtml(h.hostname || h.ipv4 || h.mac)}">
-                            <div>
-                              <strong>${_escapeHtml(h.hostname || h.mac)}</strong>
-                              <div class="sub"><code>${_escapeHtml(h.ipv4 || "—")}</code> • <code>${_escapeHtml(h.mac)}</code></div>
-                            </div>
-                            <div style="text-align:right;font-size:12px;">
-                              ${_renderConnBadge(h)}
-                              <div>${h.active ? '<span class="pill-ok">● Actif</span>' : '<span style="color:#6e7681">○ Inactif</span>'}</div>
-                            </div>
-                          </div>`
-                        )
-                        .join("")}
-                    </div>`
-                  : ""
-              }
+              <input type="search" id="inp-host-search" autocomplete="off" placeholder="Rechercher nom, IP ou MAC (ex: Onkyo, 192.168.1.28, CC:8C...)..." value="${_escapeHtml(this._hostSearch)}" />
+              <button class="ac-clear" id="btn-clear-search" title="Effacer" style="display:${this._hostSearch ? "block" : "none"};">✕</button>
+              <div class="ac-list" id="ac-dropdown" style="display:none;"></div>
             </div>
             <div class="actions">
               <button class="flt-btn ${this._hostFilter === "online" ? "primary" : ""}" data-flt="online">En ligne (${onlineHosts})</button>
@@ -767,25 +726,7 @@ class DomoLinkBoxPanel extends HTMLElement {
             <thead>
               <tr><th>Statut</th><th>Appareil</th><th>Connexion</th><th>Qualité Wi-Fi</th><th>Rattaché à</th><th>IPv4 / MAC</th><th>Actions</th></tr>
             </thead>
-            <tbody>
-              ${
-                filtered.length === 0
-                  ? '<tr><td colspan="7" style="color:#8b949e;">Aucun appareil correspondant.</td></tr>'
-                  : filtered
-                      .map(
-                        (h) => `<tr>
-                          <td>${h.active ? '<span class="pill-ok">● Actif</span>' : '<span style="color:#6e7681">○ Inactif</span>'}${h.blocked ? '<div class="pill-ko" style="font-size:11px;">Bloqué</div>' : ""}</td>
-                          <td><strong>${_escapeHtml(h.hostname)}</strong>${_renderTagBadge(h.custom_tag)}${h.is_new_unknown ? '<span class="badge-link" style="color:#fbbf24;">NOUVEAU</span>' : ""}${h.vendor ? `<div class="sub">${_escapeHtml(h.vendor)}</div>` : ""}</td>
-                          <td>${_renderConnBadge(h)}</td>
-                          <td>${_renderWifiQuality(h.rssi_dbm)}</td>
-                          <td>${_escapeHtml(h.parent_node_name || (h.parent_node_id && h.parent_node_id !== "gateway" ? h.parent_node_id : dev.model_name || "Box"))}</td>
-                          <td><code>${_escapeHtml(h.ipv4 || "—")}</code><div class="sub"><code>${_escapeHtml(h.mac)}</code></div></td>
-                          <td>${_renderHostActions(h, caps)}</td>
-                        </tr>`
-                      )
-                      .join("")
-              }
-            </tbody>
+            <tbody id="hosts-tbody"></tbody>
           </table>
         </div>
       `;
@@ -1254,49 +1195,59 @@ class DomoLinkBoxPanel extends HTMLElement {
 
     const searchInp = sr.getElementById("inp-host-search");
     if (searchInp) {
+      this._updateHostSearchResults(box);
       searchInp.onfocus = () => {
-        if (!this._searchFocused) {
-          this._searchFocused = true;
-          this._render();
-          const nextInp = this.shadowRoot.getElementById("inp-host-search");
-          if (nextInp) nextInp.focus();
-        }
+        this._searchFocused = true;
+        this._acIndex = -1;
+        this._updateHostSearchResults(box);
       };
       searchInp.onblur = () => {
         setTimeout(() => {
-          if (this._searchFocused) {
-            this._searchFocused = false;
-            this._render();
-          }
-        }, 120);
+          this._searchFocused = false;
+          const dd = this.shadowRoot && this.shadowRoot.getElementById("ac-dropdown");
+          if (dd) dd.style.display = "none";
+        }, 150);
       };
       searchInp.oninput = (e) => {
         this._hostSearch = e.target.value;
         this._searchFocused = true;
-        this._render();
-        const nextInp = this.shadowRoot.getElementById("inp-host-search");
-        if (nextInp) {
-          nextInp.focus();
-          nextInp.setSelectionRange(this._hostSearch.length, this._hostSearch.length);
+        this._acIndex = -1;
+        this._updateHostSearchResults(box);
+      };
+      searchInp.onkeydown = (e) => {
+        const dd = sr.getElementById("ac-dropdown");
+        if (!dd || dd.style.display === "none") return;
+        const items = Array.from(dd.querySelectorAll(".ac-item"));
+        if (!items.length) return;
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          this._acIndex = (this._acIndex + 1) % items.length;
+          this._highlightAcItem(items);
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          this._acIndex = (this._acIndex - 1 + items.length) % items.length;
+          this._highlightAcItem(items);
+        } else if (e.key === "Enter" && this._acIndex >= 0 && items[this._acIndex]) {
+          e.preventDefault();
+          this._selectAcItem(box, items[this._acIndex]);
+        } else if (e.key === "Escape") {
+          this._searchFocused = false;
+          dd.style.display = "none";
         }
       };
     }
-
-    sr.querySelectorAll(".ac-item").forEach((item) => {
-      item.onmousedown = (e) => {
-        e.preventDefault();
-        this._hostSearch = item.dataset.val || "";
-        this._searchFocused = false;
-        this._render();
-      };
-    });
 
     const btnClearSearch = sr.getElementById("btn-clear-search");
     if (btnClearSearch) {
       btnClearSearch.onclick = () => {
         this._hostSearch = "";
-        this._searchFocused = false;
-        this._render();
+        this._acIndex = -1;
+        const inp = sr.getElementById("inp-host-search");
+        if (inp) {
+          inp.value = "";
+          inp.focus();
+        }
+        this._updateHostSearchResults(box);
       };
     }
 
@@ -1614,6 +1565,193 @@ class DomoLinkBoxPanel extends HTMLElement {
           { type: "domolink_box/delete_static_lease", entry_id: box.entry_id, mac: btn.dataset.mac },
           "Bail DHCP supprimé"
         );
+    });
+  }
+
+  _highlightAcItem(items) {
+    items.forEach((el, idx) => {
+      el.classList.toggle("selected", idx === this._acIndex);
+    });
+  }
+
+  _selectAcItem(box, item) {
+    const val = item.dataset.val || "";
+    const isActive = item.dataset.active === "1";
+    const ctype = item.dataset.ctype || "";
+    this._hostSearch = val;
+    this._searchFocused = false;
+    this._acIndex = -1;
+    if (
+      (this._hostFilter === "online" && !isActive) ||
+      (this._hostFilter === "wifi" && ctype !== "wifi") ||
+      (this._hostFilter === "ethernet" && ctype !== "ethernet")
+    ) {
+      this._hostFilter = "all";
+      this._render();
+      return;
+    }
+    const inp = this.shadowRoot.getElementById("inp-host-search");
+    if (inp) inp.value = val;
+    this._updateHostSearchResults(box);
+  }
+
+  _hostMatchesQuery(h, q, qNorm) {
+    if (!q) return true;
+    const name = String(h.hostname || "").toLowerCase();
+    const ip = String(h.ipv4 || "").toLowerCase();
+    const mac = String(h.mac || "").toLowerCase();
+    const macNorm = mac.replace(/[:-]/g, "");
+    const vendor = String(h.vendor || "").toLowerCase();
+    return (
+      name.includes(q) ||
+      ip.includes(q) ||
+      mac.includes(q) ||
+      (qNorm.length >= 2 && macNorm.includes(qNorm)) ||
+      vendor.includes(q)
+    );
+  }
+
+  _bindHostActionButtons(box) {
+    const sr = this.shadowRoot;
+    sr.querySelectorAll(".btn-wol").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        this._callAdminWs(
+          { type: "domolink_box/wol", entry_id: box.entry_id, mac: btn.dataset.mac },
+          `Paquet Wake-on-LAN envoyé à ${btn.dataset.mac}`
+        );
+      };
+    });
+    sr.querySelectorAll(".btn-block-host").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const blocked = btn.dataset.blocked === "1";
+        this._callAdminWs(
+          {
+            type: "domolink_box/set_host_block",
+            entry_id: box.entry_id,
+            mac: btn.dataset.mac,
+            blocked,
+          },
+          blocked ? "Accès Internet bloqué" : "Accès Internet rétabli"
+        );
+      };
+    });
+    sr.querySelectorAll(".btn-static-lease").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        this._callAdminWs(
+          {
+            type: "domolink_box/add_static_lease",
+            entry_id: box.entry_id,
+            mac: btn.dataset.mac,
+            ip: btn.dataset.ip,
+            comment: btn.dataset.name || "",
+          },
+          `Bail DHCP statique créé pour ${btn.dataset.ip}`
+        );
+      };
+    });
+    sr.querySelectorAll(".btn-edit-alias").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        this._aliasModal = {
+          mac: btn.dataset.mac,
+          name: btn.dataset.name || "",
+          tag: btn.dataset.tag || "",
+        };
+        this._render();
+      };
+    });
+  }
+
+  _updateHostSearchResults(box) {
+    const sr = this.shadowRoot;
+    if (!sr || !box) return;
+    const hosts = Array.isArray(box.hosts) ? box.hosts : [];
+    const dev = box.device || {};
+    const caps = box.capabilities || {};
+    const q = this._hostSearch.trim().toLowerCase();
+    const qNorm = q.replace(/[:-]/g, "");
+
+    const clearBtn = sr.getElementById("btn-clear-search");
+    if (clearBtn) {
+      clearBtn.style.display = this._hostSearch ? "block" : "none";
+    }
+
+    const tbody = sr.getElementById("hosts-tbody");
+    if (tbody) {
+      const filtered = hosts.filter((h) => {
+        if (this._hostFilter === "online" && !h.active) return false;
+        if (this._hostFilter === "wifi" && h.connection_type !== "wifi") return false;
+        if (this._hostFilter === "ethernet" && h.connection_type !== "ethernet") return false;
+        return this._hostMatchesQuery(h, q, qNorm);
+      });
+      tbody.innerHTML =
+        filtered.length === 0
+          ? '<tr><td colspan="7" style="color:#8b949e;">Aucun appareil correspondant.</td></tr>'
+          : filtered
+              .map(
+                (h) => `<tr>
+                  <td>${h.active ? '<span class="pill-ok">● Actif</span>' : '<span style="color:#6e7681">○ Inactif</span>'}${h.blocked ? '<div class="pill-ko" style="font-size:11px;">Bloqué</div>' : ""}</td>
+                  <td><strong>${_escapeHtml(h.hostname)}</strong>${_renderTagBadge(h.custom_tag)}${h.is_new_unknown ? '<span class="badge-link" style="color:#fbbf24;">NOUVEAU</span>' : ""}${h.vendor ? `<div class="sub">${_escapeHtml(h.vendor)}</div>` : ""}</td>
+                  <td>${_renderConnBadge(h)}</td>
+                  <td>${_renderWifiQuality(h.rssi_dbm)}</td>
+                  <td>${_escapeHtml(h.parent_node_name || (h.parent_node_id && h.parent_node_id !== "gateway" ? h.parent_node_id : dev.model_name || "Box"))}</td>
+                  <td><code>${_escapeHtml(h.ipv4 || "—")}</code><div class="sub"><code>${_escapeHtml(h.mac)}</code></div></td>
+                  <td>${_renderHostActions(h, caps)}</td>
+                </tr>`
+              )
+              .join("");
+      this._bindHostActionButtons(box);
+    }
+
+    const dd = sr.getElementById("ac-dropdown");
+    if (!dd) return;
+    if (!this._searchFocused) {
+      dd.style.display = "none";
+      return;
+    }
+
+    const matches = hosts
+      .filter((h) => this._hostMatchesQuery(h, q, qNorm))
+      .sort((a, b) => {
+        const aAct = Number(Boolean(a.active));
+        const bAct = Number(Boolean(b.active));
+        if (aAct !== bAct) return bAct - aAct;
+        const aPref = q && String(a.hostname || "").toLowerCase().startsWith(q) ? 1 : 0;
+        const bPref = q && String(b.hostname || "").toLowerCase().startsWith(q) ? 1 : 0;
+        return bPref - aPref;
+      })
+      .slice(0, 10);
+
+    if (!matches.length) {
+      dd.style.display = "none";
+      return;
+    }
+
+    dd.innerHTML = matches
+      .map((h) => {
+        const pickVal = h.hostname || h.ipv4 || h.mac;
+        return `<div class="ac-item" data-val="${_escapeHtml(pickVal)}" data-active="${h.active ? "1" : "0"}" data-ctype="${_escapeHtml(h.connection_type || "")}">
+          <div>
+            <strong>${_escapeHtml(h.hostname || h.mac)}</strong>${_renderTagBadge(h.custom_tag)}
+            <div class="sub"><code>${_escapeHtml(h.ipv4 || "—")}</code> • <code>${_escapeHtml(h.mac)}</code></div>
+          </div>
+          <div style="text-align:right;font-size:12px;">
+            ${_renderConnBadge(h)}
+            <div>${h.active ? '<span class="pill-ok">● Actif</span>' : '<span style="color:#6e7681">○ Inactif</span>'}</div>
+          </div>
+        </div>`;
+      })
+      .join("");
+    dd.style.display = "block";
+
+    dd.querySelectorAll(".ac-item").forEach((item) => {
+      item.onmousedown = (e) => {
+        e.preventDefault();
+        this._selectAcItem(box, item);
+      };
     });
   }
 }
