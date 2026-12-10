@@ -21,6 +21,7 @@ from ..models import (
     LanHost,
     LineDiagnostics,
     PlayerPowerState,
+    PortForwardRule,
     RemoteCommand,
     RepeaterLinkType,
     TvPlayer,
@@ -248,7 +249,7 @@ class SfrBoxDriver(BaseBoxDriver):
     async def async_fetch_snapshot(self) -> BoxSnapshot:
         """Fetch SFR Box state across XML methods and normalize into BoxSnapshot."""
         need_auth = bool(self.password)
-        sys_root, wan_root, ftth_root, dsl_root, wlan_root, lan_root, voip_root = (
+        sys_root, wan_root, ftth_root, dsl_root, wlan_root, lan_root, voip_root, nat_root = (
             await asyncio.gather(
                 self._xml_call("system.getInfo", require_auth=False),
                 self._xml_call("wan.getInfo", require_auth=False),
@@ -257,6 +258,7 @@ class SfrBoxDriver(BaseBoxDriver):
                 self._optional_xml("wlan.getInfo", require_auth=need_auth),
                 self._optional_xml("lan.getHostsList", require_auth=need_auth),
                 self._optional_xml("voip.getCallhistoryList", require_auth=need_auth),
+                self._optional_xml("nat.getRules", require_auth=need_auth),
             )
         )
 
@@ -334,12 +336,17 @@ class SfrBoxDriver(BaseBoxDriver):
                 conn_type = "wifi" if ("wl" in iface or "wifi" in iface) else (
                     "ethernet" if ("lan" in iface or "eth" in iface) else "unknown"
                 )
+                is_online = (
+                    str(ha.get("status") or "").lower() in ("online", "up", "1")
+                    or str(ha.get("alive") or "").lower() in ("on", "1", "true")
+                    or (ha.get("status") is None and ha.get("alive") is None)
+                )
                 hosts.append(
                     LanHost(
                         mac=mac,
                         hostname=str(ha.get("name") or mac),
                         ipv4=str(ha.get("ip") or "") or None,
-                        active=(str(ha.get("status") or "online").lower() in ("online", "up", "1")),
+                        active=is_online,
                         connection_type=conn_type,
                         port_type="wifi" if conn_type == "wifi" else ("rj45" if conn_type == "ethernet" else None),
                         parent_node_id="gateway",
@@ -446,6 +453,23 @@ class SfrBoxDriver(BaseBoxDriver):
             if dsl_a.get("attenuation_up") is not None:
                 line_diag.dsl_attn_up_db = round(safe_float(dsl_a.get("attenuation_up")), 1)
 
+        nat_rules: list[PortForwardRule] = []
+        if nat_root is not None:
+            for r_el in nat_root.findall(".//rule"):
+                ra = r_el.attrib
+                nat_rules.append(
+                    PortForwardRule(
+                        id=str(ra.get("id") or ra.get("name") or ""),
+                        comment=str(ra.get("name") or ""),
+                        protocol=str(ra.get("proto") or "tcp").lower(),
+                        wan_port_start=safe_int(ra.get("ext_port") or ra.get("dstport")),
+                        wan_port_end=safe_int(ra.get("ext_port_end") or ra.get("ext_port") or ra.get("dstport")),
+                        lan_ip=str(ra.get("dst_ip") or ""),
+                        lan_port=safe_int(ra.get("dst_port") or ra.get("dstport")),
+                        enabled=(str(ra.get("activated") or "on").lower() in ("on", "1", "true")),
+                    )
+                )
+
         capabilities = BoxCapabilities(
             supports_wifi_toggle=need_auth,
             supports_guest_wifi=False,
@@ -460,6 +484,7 @@ class SfrBoxDriver(BaseBoxDriver):
             supports_repeater_reboot=False,
             supports_wol=True,
             supports_line_diagnostics=(line_diag.dsl_noise_down_db is not None),
+            supports_nat_rules=bool(nat_rules),
             supports_wifi_schedule=True,
         )
 
@@ -473,6 +498,7 @@ class SfrBoxDriver(BaseBoxDriver):
             repeaters=repeaters,
             players=players,
             line_diag=line_diag,
+            nat_rules=nat_rules,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:

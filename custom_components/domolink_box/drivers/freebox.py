@@ -586,8 +586,8 @@ class FreeboxDriver(BaseBoxDriver):
                 host_obj.parent_node_name = rep_name_by_id[host_obj.parent_node_id]
 
         for rep in repeaters:
-            if rep.mac and rep.mac in ap_client_counts:
-                rep.connected_clients = ap_client_counts[rep.mac]
+            if rep.mac:
+                rep.connected_clients = ap_client_counts.get(rep.mac, 0)
 
         if isinstance(wifi_aps, list):
             for ap in wifi_aps:
@@ -770,14 +770,18 @@ class FreeboxDriver(BaseBoxDriver):
             for pf in parental_raw:
                 if not isinstance(pf, dict):
                     continue
-                if str(pf.get("filter_state") or "").lower() == "denied" and pf.get("macs"):
+                is_denied = (
+                    str(pf.get("filter_state") or "").lower() == "denied"
+                    or (bool(pf.get("forced")) and str(pf.get("forced_mode") or "").lower() == "denied")
+                )
+                if is_denied and pf.get("macs"):
                     for m in pf.get("macs") or []:
                         blocked_macs.add(str(m).upper())
         for host_obj in hosts:
             if host_obj.mac in blocked_macs:
                 host_obj.blocked = True
 
-        # Storage disks & partitions
+        # Storage disks & partitions (support embedded partitions inside storage/disk/)
         used_by_disk: dict[str, int] = {}
         if isinstance(parts_raw, list):
             for pt in parts_raw:
@@ -794,6 +798,9 @@ class FreeboxDriver(BaseBoxDriver):
                 dtype_raw = str(dk.get("type") or "internal").lower()
                 dtype = "nvme" if "nvme" in dtype_raw else ("usb" if "usb" in dtype_raw else "internal")
                 temp_v = safe_float(dk.get("temp"), -999.0)
+                emb_parts = dk.get("partitions") if isinstance(dk.get("partitions"), list) else []
+                emb_used = sum(safe_int(p.get("used_bytes")) for p in emb_parts if isinstance(p, dict))
+                used_b = emb_used if emb_used > 0 else used_by_disk.get(did, 0)
                 disks.append(
                     StorageDisk(
                         id=did or str(dk.get("model") or "disk"),
@@ -801,7 +808,7 @@ class FreeboxDriver(BaseBoxDriver):
                         model=str(dk.get("model") or "Disque Freebox"),
                         disk_type=dtype,
                         total_bytes=safe_int(dk.get("total_bytes")),
-                        used_bytes=used_by_disk.get(did, 0),
+                        used_bytes=used_b,
                         temp_c=round(temp_v, 1) if temp_v > -50 else None,
                         state=str(dk.get("state") or "active"),
                     )
@@ -939,10 +946,15 @@ class FreeboxDriver(BaseBoxDriver):
                     continue
                 macs = [str(m).upper() for m in (pf.get("macs") or [])]
                 if mac_up in macs and pf.get("id") is not None:
+                    mode = "denied" if blocked else "allowed"
                     await self._raw_request(
                         "PUT",
                         f"parental/filter/{pf['id']}",
-                        json_body={"filter_state": "denied" if blocked else "allowed"},
+                        json_body={
+                            "filter_state": mode,
+                            "forced": True,
+                            "forced_mode": mode,
+                        },
                     )
                     return
         if blocked:
@@ -952,6 +964,8 @@ class FreeboxDriver(BaseBoxDriver):
                 json_body={
                     "macs": [mac_up],
                     "filter_state": "denied",
+                    "forced": True,
+                    "forced_mode": "denied",
                     "desc": f"DomoLink Block {mac_up}",
                 },
             )
@@ -1001,6 +1015,7 @@ class FreeboxDriver(BaseBoxDriver):
                 "wan_port_end": int(wan_port_end or wan_port_start),
                 "lan_ip": lan_ip.strip(),
                 "lan_port": int(lan_port),
+                "src_ip": "0.0.0.0",
             },
         )
 

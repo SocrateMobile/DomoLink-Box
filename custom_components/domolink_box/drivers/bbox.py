@@ -214,6 +214,15 @@ class BboxDriver(BaseBoxDriver):
         except BoxDriverError:
             return {}
 
+    async def _fetch_btoken_params(self) -> dict[str, str] | None:
+        """Fetch Bbox CSRF/action token (btoken) when exposed by the firmware."""
+        try:
+            tok_raw = _unwrap_bbox(await self._api_request("GET", "device/token"))
+        except BoxDriverError:
+            return None
+        btoken = str(((tok_raw.get("device") or {}).get("token")) or "")
+        return {"btoken": btoken} if btoken else None
+
     async def _probe_bbox_tv(self, ip: str) -> dict[str, Any]:
         """Probe Bbox TV local API on port 8080 (2s timeout)."""
         try:
@@ -241,7 +250,7 @@ class BboxDriver(BaseBoxDriver):
                 self._optional_get("device/display"),
                 self._optional_get("voip/fullcalllog"),
                 self._optional_get("nat/rules"),
-                self._optional_get("dhcp/leases"),
+                self._optional_get("dhcp/clients"),
             )
         )
 
@@ -339,7 +348,14 @@ class BboxDriver(BaseBoxDriver):
                 conn_type = "wifi" if "wifi" in link or "wireless" in link else (
                     "ethernet" if "eth" in link else "unknown"
                 )
-                rssi = safe_int((h.get("wireless") or {}).get("rssi"), 0) or None if isinstance(h.get("wireless"), dict) else None
+                w_obj = h.get("wireless") if isinstance(h.get("wireless"), dict) else {}
+                e_obj = h.get("ethernet") if isinstance(h.get("ethernet"), dict) else {}
+                rssi = safe_int(w_obj.get("rssi"), 0) or None
+                raw_band = str(w_obj.get("band") or "").lower()
+                wifi_band = (
+                    "2.4 GHz" if "2" in raw_band else ("5 GHz" if "5" in raw_band else ("6 GHz" if "6" in raw_band else None))
+                )
+                eth_speed = safe_int(e_obj.get("speed") or h.get("speed"), 0) or None
                 hosts.append(
                     LanHost(
                         mac=mac,
@@ -348,6 +364,8 @@ class BboxDriver(BaseBoxDriver):
                         active=(safe_int(h.get("active")) == 1),
                         connection_type=conn_type,
                         rssi_dbm=rssi,
+                        wifi_band=wifi_band,
+                        link_speed_mbps=eth_speed,
                         port_type="wifi" if conn_type == "wifi" else ("rj45" if conn_type == "ethernet" else None),
                         parent_node_id="gateway",
                         parent_node_name=device.model_name,
@@ -454,26 +472,33 @@ class BboxDriver(BaseBoxDriver):
             )
 
         nat_rules: list[PortForwardRule] = []
-        raw_nat = nat_raw.get("rules") if isinstance(nat_raw.get("rules"), list) else []
+        nat_root = nat_raw.get("nat") if isinstance(nat_raw.get("nat"), dict) else nat_raw
+        raw_nat = nat_root.get("rules") if isinstance(nat_root.get("rules"), list) else []
         for nr in raw_nat:
             if isinstance(nr, dict):
+                w_port = safe_int(nr.get("external_port") or nr.get("extport"))
                 nat_rules.append(
                     PortForwardRule(
                         id=str(nr.get("id") or ""),
                         comment=str(nr.get("description") or nr.get("name") or ""),
-                        protocol=str(nr.get("protocol") or "tcp").lower(),
-                        wan_port_start=safe_int(nr.get("extport")),
-                        wan_port_end=safe_int(nr.get("extport")),
-                        lan_ip=str(nr.get("dstip") or ""),
-                        lan_port=safe_int(nr.get("dstport")),
+                        protocol=str(nr.get("ipprotocol") or nr.get("protocol") or "tcp").lower(),
+                        wan_port_start=w_port,
+                        wan_port_end=w_port,
+                        lan_ip=str(nr.get("ipaddress") or nr.get("dstip") or ""),
+                        lan_port=safe_int(nr.get("internal_port") or nr.get("dstport")),
                         enabled=(safe_int(nr.get("enable"), 1) == 1),
                     )
                 )
 
         dhcp_leases: list[StaticDhcpLease] = []
-        raw_dhcp = dhcp_raw.get("leases") if isinstance(dhcp_raw.get("leases"), list) else []
+        dhcp_root = dhcp_raw.get("dhcp") if isinstance(dhcp_raw.get("dhcp"), dict) else dhcp_raw
+        raw_dhcp = (
+            dhcp_root.get("clients")
+            if isinstance(dhcp_root.get("clients"), list)
+            else (dhcp_root.get("leases") if isinstance(dhcp_root.get("leases"), list) else [])
+        )
         for dl in raw_dhcp:
-            if isinstance(dl, dict) and dl.get("static"):
+            if isinstance(dl, dict) and (dl.get("static") or "static" in str(dl.get("leasetype") or "").lower()):
                 dhcp_leases.append(
                     StaticDhcpLease(
                         mac=str(dl.get("macaddress") or "").upper(),
@@ -498,6 +523,7 @@ class BboxDriver(BaseBoxDriver):
             supports_nat_rules=bool(nat_rules),
             supports_dhcp_static=bool(dhcp_leases),
             supports_wifi_schedule=True,
+            supports_nat_write=True,
         )
 
         return BoxSnapshot(
@@ -516,25 +542,58 @@ class BboxDriver(BaseBoxDriver):
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
         """Enable or disable Bbox primary or guest Wi-Fi."""
         val = "1" if enabled else "0"
+        params = await self._fetch_btoken_params()
         if guest:
-            await self._api_request("PUT", "wireless", data={"guest.enable": val})
+            await self._api_request("PUT", "wireless", data={"guest.enable": val}, params=params)
         else:
-            await self._api_request("PUT", "wireless", data={"radio.enable": val})
+            await self._api_request("PUT", "wireless", data={"radio.enable": val}, params=params)
 
     async def async_set_led(self, enabled: bool) -> None:
         """Toggle Bbox front-panel LED luminosity."""
+        params = await self._fetch_btoken_params()
         await self._api_request(
             "PUT",
             "device/display",
             data={"luminosity": "100" if enabled else "0"},
+            params=params,
         )
 
     async def async_reboot(self) -> None:
         """Fetch Bbox device action token (btoken) and reboot."""
-        tok_raw = _unwrap_bbox(await self._api_request("GET", "device/token"))
-        btoken = str(((tok_raw.get("device") or {}).get("token")) or "")
-        params = {"btoken": btoken} if btoken else None
+        params = await self._fetch_btoken_params()
         await self._api_request("POST", "device/reboot", params=params)
+
+    async def async_add_nat_rule(
+        self,
+        *,
+        comment: str,
+        protocol: str,
+        wan_port_start: int,
+        wan_port_end: int,
+        lan_ip: str,
+        lan_port: int,
+    ) -> None:
+        """Create a NAT port forwarding rule on Bbox."""
+        params = await self._fetch_btoken_params()
+        await self._api_request(
+            "POST",
+            "nat/rules",
+            data={
+                "description": comment,
+                "enable": "1",
+                "ipprotocol": protocol.lower(),
+                "protocol": protocol.lower(),
+                "ipaddress": lan_ip.strip(),
+                "external_port": str(wan_port_start),
+                "internal_port": str(lan_port),
+            },
+            params=params,
+        )
+
+    async def async_delete_nat_rule(self, rule_id: str) -> None:
+        """Delete a NAT port forwarding rule on Bbox."""
+        params = await self._fetch_btoken_params()
+        await self._api_request("DELETE", f"nat/rules/{rule_id}", params=params)
 
     async def async_send_player_command(
         self, player: TvPlayer, command: RemoteCommand

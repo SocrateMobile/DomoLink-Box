@@ -366,7 +366,16 @@ class LiveboxDriver(BaseBoxDriver):
         elif isinstance(raw_hosts, dict):
             host_items = [x for x in raw_hosts.values() if isinstance(x, dict)]
 
-        for h in host_items:
+        device_items: list[dict[str, Any]] = []
+        raw_devs = devices_res.get("status") if isinstance(devices_res, dict) else None
+        if isinstance(raw_devs, list):
+            device_items = [x for x in raw_devs if isinstance(x, dict)]
+        elif isinstance(raw_devs, dict):
+            device_items = [x for x in raw_devs.values() if isinstance(x, dict)]
+
+        merged_items = device_items if device_items else host_items
+
+        for h in merged_items:
             mac = str(h.get("PhysAddress") or h.get("Key") or "").upper()
             if not mac:
                 continue
@@ -417,14 +426,6 @@ class LiveboxDriver(BaseBoxDriver):
                 )
 
         # Repeaters & TV Decoders discovery
-        device_items: list[dict[str, Any]] = []
-        raw_devs = devices_res.get("status") if isinstance(devices_res, dict) else None
-        if isinstance(raw_devs, list):
-            device_items = [x for x in raw_devs if isinstance(x, dict)]
-        elif isinstance(raw_devs, dict):
-            device_items = [x for x in raw_devs.values() if isinstance(x, dict)]
-
-        merged_items = device_items if device_items else host_items
         repeaters: list[WifiRepeater] = []
         stb_candidates: list[dict[str, Any]] = []
         seen_rep_macs: set[str] = set()
@@ -656,11 +657,29 @@ class LiveboxDriver(BaseBoxDriver):
     async def async_set_host_blocked(self, mac: str, blocked: bool) -> None:
         """Block or unblock internet access for a LAN host via Livebox Scheduler."""
         mac_up = mac.strip().upper()
-        await self._ws_call(
-            "Scheduler",
-            "overrideSchedule",
-            {"type": "ToD", "ID": mac_up, "override": "Disable" if blocked else "Enable"},
-        )
+        try:
+            await self._ws_call(
+                "Scheduler",
+                "overrideSchedule",
+                {"type": "ToD", "ID": mac_up, "override": "Disable" if blocked else "Enable"},
+            )
+        except BoxDriverError:
+            if not blocked:
+                raise
+            await self._ws_call(
+                "Scheduler",
+                "addSchedule",
+                {
+                    "type": "ToD",
+                    "info": {
+                        "ID": mac_up,
+                        "enable": True,
+                        "base": "Weekly",
+                        "def": "Enable",
+                        "override": "Disable",
+                    },
+                },
+            )
 
     async def async_rename_host(self, mac: str, new_name: str) -> None:
         """Rename a LAN device on Livebox."""
@@ -681,13 +700,17 @@ class LiveboxDriver(BaseBoxDriver):
         lan_port: int,
     ) -> None:
         """Create a NAT port forwarding rule on Livebox."""
+        proto_l = protocol.lower()
+        sah_proto = "6" if proto_l == "tcp" else ("17" if proto_l == "udp" else "6,17")
         await self._ws_call(
             "Firewall",
             "setPortForwarding",
             {
                 "id": comment,
+                "origin": "webui",
+                "sourceInterface": "data",
                 "description": comment,
-                "protocol": protocol.upper(),
+                "protocol": sah_proto,
                 "externalPort": str(wan_port_start),
                 "internalPort": str(lan_port),
                 "destinationIPAddress": lan_ip.strip(),
@@ -698,4 +721,8 @@ class LiveboxDriver(BaseBoxDriver):
 
     async def async_delete_nat_rule(self, rule_id: str) -> None:
         """Delete a NAT port forwarding rule on Livebox."""
-        await self._ws_call("Firewall", "deletePortForwarding", {"id": rule_id})
+        await self._ws_call(
+            "Firewall",
+            "deletePortForwarding",
+            {"id": rule_id, "origin": "webui"},
+        )

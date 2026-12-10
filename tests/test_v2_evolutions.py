@@ -112,7 +112,12 @@ def test_freebox_optical_sfp_nat_dhcp_and_block() -> None:
     assert snap.hosts[0].blocked is True
 
     asyncio.run(drv.async_set_host_blocked("AA:BB:CC:DD:EE:FF", False))
-    assert any("parental/filter/9" in u and body == {"filter_state": "allowed"} for u, body in put_calls)
+    assert any(
+        "parental/filter/9" in u
+        and body.get("filter_state") == "allowed"
+        and body.get("forced_mode") == "allowed"
+        for u, body in put_calls
+    )
 
 
 def test_sfr_dsl_line_diagnostics_and_coordinator_history() -> None:

@@ -356,6 +356,9 @@ class DomoLinkBoxPanel extends HTMLElement {
 
   async _fetchSnapshot(force = false) {
     if (!this._hass || !this._hass.callWS) return;
+    if (!force && (this._searchFocused || this._aliasModal || this._showNatForm || this._showRebootConfirm)) {
+      return;
+    }
     const now = Date.now();
     if (!force && now - this._lastFetch < 12000) return;
     this._lastFetch = now;
@@ -605,14 +608,14 @@ class DomoLinkBoxPanel extends HTMLElement {
           <div class="actions">
             ${
               caps.supports_wifi_toggle
-                ? `<button id="btn-toggle-wifi" ?disabled="${this._busy}">${
+                ? `<button id="btn-toggle-wifi" ${this._busy ? "disabled" : ""}>${
                     wifi.enabled ? "Désactiver Wi-Fi" : "Activer Wi-Fi"
                   }</button>`
                 : ""
             }
             ${
               caps.supports_led_toggle
-                ? `<button id="btn-toggle-led" ?disabled="${this._busy}">${
+                ? `<button id="btn-toggle-led" ${this._busy ? "disabled" : ""}>${
                     dev.led_enabled ? "Éteindre LEDs" : "Allumer LEDs"
                   }</button>`
                 : ""
@@ -650,7 +653,7 @@ class DomoLinkBoxPanel extends HTMLElement {
                   }
                 </div>
               </div>
-              <button id="btn-run-speedtest" ?disabled="${this._busy}">⚡ Tester</button>
+              <button id="btn-run-speedtest" ${this._busy ? "disabled" : ""}>⚡ Tester</button>
             </div>
           </div>
         </div>
