@@ -224,3 +224,27 @@ def test_bbox_and_sfr_fixes() -> None:
     assert s_snap.hosts[0].active is True
     assert len(s_snap.nat_rules) == 1
     assert s_snap.nat_rules[0].comment == "HTTP"
+
+
+def test_sidebar_panel_toggle_switch_and_options() -> None:
+    """Verify DomoLinkBoxSidebarSwitch reads/persists show_sidebar_panel option."""
+    from custom_components.domolink_box.switch import DomoLinkBoxSidebarSwitch
+
+    updated: list[dict] = []
+    hass = types.SimpleNamespace(
+        data={DOMAIN: {"panel_registered": True}},
+        config_entries=types.SimpleNamespace(
+            async_update_entry=lambda entry, options: updated.append(options) or setattr(entry, "options", options)
+        ),
+    )
+    entry = ConfigEntry(entry_id="e1", data={"operator": "freebox"}, options={})
+    coord = DomoLinkBoxCoordinator(hass, entry, types.SimpleNamespace(operator="freebox", use_https=False))  # type: ignore[arg-type]
+    sw = DomoLinkBoxSidebarSwitch(coord)
+
+    assert sw.is_on is True
+    asyncio.run(sw.async_turn_off())
+    assert sw.is_on is False
+    assert updated[-1]["show_sidebar_panel"] is False
+    asyncio.run(sw.async_turn_on())
+    assert sw.is_on is True
+    assert updated[-1]["show_sidebar_panel"] is True

@@ -33,6 +33,7 @@ from .const import (
     CONF_PORT,
     CONF_SCAN_INTERVAL,
     CONF_SERIAL,
+    CONF_SHOW_SIDEBAR_PANEL,
     CONF_TRACKED_MACS,
     CONF_USERNAME,
     CONF_USE_HTTPS,
@@ -44,6 +45,7 @@ from .const import (
     DEFAULT_ENABLE_TRACKERS,
     DEFAULT_HOSTS_BY_OP,
     DEFAULT_SCAN_INTERVAL,
+    DEFAULT_SHOW_SIDEBAR_PANEL,
     DEFAULT_WIFI_SCHEDULE_ENABLED,
     DEFAULT_WIFI_SCHEDULE_OFF_TIME,
     DEFAULT_WIFI_SCHEDULE_ON_TIME,
@@ -395,6 +397,7 @@ class DomoLinkBoxOptionsFlow(config_entries.OptionsFlow):
         current_interval = int(opts.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
         current_enable = bool(opts.get(CONF_ENABLE_TRACKERS, DEFAULT_ENABLE_TRACKERS))
         current_subdevices = bool(opts.get(CONF_ENABLE_SUBDEVICES, DEFAULT_ENABLE_SUBDEVICES))
+        current_sidebar = bool(opts.get(CONF_SHOW_SIDEBAR_PANEL, DEFAULT_SHOW_SIDEBAR_PANEL))
         current_macs = list(opts.get(CONF_TRACKED_MACS) or [])
         current_remote_code = str(opts.get(CONF_FREEBOX_REMOTE_CODE) or "")
         current_sched_on = bool(opts.get(CONF_WIFI_SCHEDULE_ENABLED, DEFAULT_WIFI_SCHEDULE_ENABLED))
@@ -428,6 +431,7 @@ class DomoLinkBoxOptionsFlow(config_entries.OptionsFlow):
                 vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL),
             ),
             vol.Required(CONF_ENABLE_SUBDEVICES, default=current_subdevices): bool,
+            vol.Required(CONF_SHOW_SIDEBAR_PANEL, default=current_sidebar): bool,
             vol.Required(CONF_ENABLE_TRACKERS, default=current_enable): bool,
             vol.Optional(CONF_TRACKED_MACS, default=current_macs): selector.SelectSelector(
                 selector.SelectSelectorConfig(

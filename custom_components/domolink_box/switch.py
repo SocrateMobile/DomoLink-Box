@@ -90,6 +90,32 @@ class DomoLinkBoxSwitch(CoordinatorEntity[DomoLinkBoxCoordinator], SwitchEntity)
         await self.coordinator.async_request_refresh()
 
 
+class DomoLinkBoxSidebarSwitch(
+    CoordinatorEntity[DomoLinkBoxCoordinator], SwitchEntity
+):
+    """Config switch controlling visibility of the DomoLink Box sidebar panel."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Panneau Barre Latérale"
+    _attr_icon = "mdi:dock-left"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: DomoLinkBoxCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.unique_box_id}_sidebar_panel"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.show_sidebar_panel
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_sidebar_panel(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_sidebar_panel(False)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -98,9 +124,10 @@ async def async_setup_entry(
     """Set up DomoLink Box switches."""
     coord: DomoLinkBoxCoordinator = hass.data[DOMAIN][entry.entry_id]
     snap = coord.data
-    entities = [
+    entities: list[SwitchEntity] = [
         DomoLinkBoxSwitch(coord, desc)
         for desc in SWITCH_DESCRIPTIONS
         if snap is not None and desc.exists_fn(snap)
     ]
+    entities.append(DomoLinkBoxSidebarSwitch(coord))
     async_add_entities(entities)

@@ -66,10 +66,45 @@ def _iter_coordinators(
     return items
 
 
-async def _async_register_frontend(hass: HomeAssistant) -> None:
+async def async_sync_sidebar_panel(hass: HomeAssistant, show: bool) -> None:
+    """Register or remove the DomoLink Box sidebar panel dynamically."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    try:
+        from homeassistant.components import frontend
+    except ImportError:
+        return
+
+    if show:
+        if not domain_data.get("panel_registered"):
+            frontend.async_register_built_in_panel(
+                hass,
+                component_name="custom",
+                sidebar_title=PANEL_TITLE,
+                sidebar_icon=PANEL_ICON,
+                frontend_url_path=PANEL_URL_PATH,
+                config={
+                    "_panel_custom": {
+                        "name": PANEL_NAME,
+                        "module_url": f"{FRONTEND_URL_PATH}/{PANEL_FILE_NAME}?v={VERSION}",
+                    }
+                },
+                require_admin=True,
+                update=True,
+            )
+            domain_data["panel_registered"] = True
+    else:
+        if domain_data.get("panel_registered") and hasattr(frontend, "async_remove_panel"):
+            frontend.async_remove_panel(hass, PANEL_URL_PATH)
+        domain_data["panel_registered"] = False
+
+
+async def _async_register_frontend(
+    hass: HomeAssistant, show_panel: bool = True
+) -> None:
     """Register static frontend assets, admin-only sidebar panel, and Lovelace card."""
     domain_data = hass.data.setdefault(DOMAIN, {})
-    if domain_data.get("static_registered") and domain_data.get("panel_registered"):
+    if domain_data.get("static_registered"):
+        await async_sync_sidebar_panel(hass, show_panel)
         return
 
     frontend_dir = os.path.join(os.path.dirname(__file__), "frontend")
@@ -94,23 +129,7 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
                 )
             domain_data["static_registered"] = True
 
-        if not domain_data.get("panel_registered"):
-            frontend.async_register_built_in_panel(
-                hass,
-                component_name="custom",
-                sidebar_title=PANEL_TITLE,
-                sidebar_icon=PANEL_ICON,
-                frontend_url_path=PANEL_URL_PATH,
-                config={
-                    "_panel_custom": {
-                        "name": PANEL_NAME,
-                        "module_url": f"{FRONTEND_URL_PATH}/{PANEL_FILE_NAME}?v={VERSION}",
-                    }
-                },
-                require_admin=True,
-                update=True,
-            )
-            domain_data["panel_registered"] = True
+        await async_sync_sidebar_panel(hass, show_panel)
     except Exception as err:
         _LOGGER.debug("DomoLink Box frontend registration notice: %s", err)
 
@@ -690,7 +709,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinator.async_config_entry_first_refresh()
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
-    await _async_register_frontend(hass)
+    await _async_register_frontend(hass, show_panel=coordinator.show_sidebar_panel)
     _register_websocket_commands(hass)
     _register_services(hass)
 

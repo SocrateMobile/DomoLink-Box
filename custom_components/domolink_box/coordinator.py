@@ -19,6 +19,7 @@ from .const import (
     CONF_OPERATOR,
     CONF_SCAN_INTERVAL,
     CONF_SERIAL,
+    CONF_SHOW_SIDEBAR_PANEL,
     CONF_TRACKED_MACS,
     CONF_WIFI_SCHEDULE_ENABLED,
     CONF_WIFI_SCHEDULE_OFF_TIME,
@@ -27,6 +28,7 @@ from .const import (
     DEFAULT_ENABLE_SUBDEVICES,
     DEFAULT_ENABLE_TRACKERS,
     DEFAULT_SCAN_INTERVAL,
+    DEFAULT_SHOW_SIDEBAR_PANEL,
     DEFAULT_WIFI_SCHEDULE_ENABLED,
     DEFAULT_WIFI_SCHEDULE_OFF_TIME,
     DEFAULT_WIFI_SCHEDULE_ON_TIME,
@@ -129,6 +131,20 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
     def subdevices_enabled(self) -> bool:
         """Return True if Wi-Fi repeater & TV player sub-devices are enabled."""
         return bool((self.entry.options or {}).get(CONF_ENABLE_SUBDEVICES, DEFAULT_ENABLE_SUBDEVICES))
+
+    @property
+    def show_sidebar_panel(self) -> bool:
+        """Return True if the sidebar panel should be displayed."""
+        return bool((self.entry.options or {}).get(CONF_SHOW_SIDEBAR_PANEL, DEFAULT_SHOW_SIDEBAR_PANEL))
+
+    async def async_set_sidebar_panel(self, enabled: bool) -> None:
+        """Toggle sidebar panel visibility and persist it in ConfigEntry options."""
+        from . import async_sync_sidebar_panel
+
+        new_opts = {**(self.entry.options or {}), CONF_SHOW_SIDEBAR_PANEL: bool(enabled)}
+        self.hass.config_entries.async_update_entry(self.entry, options=new_opts)
+        await async_sync_sidebar_panel(self.hass, bool(enabled))
+        self.async_set_updated_data(self.data)
 
     def repeater_device_info(self, repeater: WifiRepeater) -> DeviceInfo:
         """Return Home Assistant DeviceInfo for a discovered Wi-Fi repeater."""

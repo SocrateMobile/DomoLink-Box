@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "2.2.2"
+VERSION = "2.2.3"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -74,12 +74,14 @@ CONF_WIFI_SCHEDULE_ENABLED = "wifi_schedule_enabled"
 CONF_WIFI_SCHEDULE_TARGET = "wifi_schedule_target"
 CONF_WIFI_SCHEDULE_OFF_TIME = "wifi_schedule_off_time"
 CONF_WIFI_SCHEDULE_ON_TIME = "wifi_schedule_on_time"
+CONF_SHOW_SIDEBAR_PANEL = "show_sidebar_panel"
 
 DEFAULT_SCAN_INTERVAL = 30
 MIN_SCAN_INTERVAL = 15
 MAX_SCAN_INTERVAL = 300
 DEFAULT_ENABLE_TRACKERS = False
 DEFAULT_ENABLE_SUBDEVICES = True
+DEFAULT_SHOW_SIDEBAR_PANEL = True
 DEFAULT_WIFI_SCHEDULE_ENABLED = False
 DEFAULT_WIFI_SCHEDULE_TARGET = "guest"
 DEFAULT_WIFI_SCHEDULE_OFF_TIME = "23:00"
