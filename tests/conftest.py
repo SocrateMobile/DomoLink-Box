@@ -102,6 +102,7 @@ def _install_ha_stubs_if_missing() -> None:
     const.EntityCategory = EntityCategory
     const.UnitOfDataRate = UnitOfDataRate
     const.UnitOfTemperature = UnitOfTemperature
+    const.SIGNAL_STRENGTH_DECIBELS_MILLIWATT = "dBm"
 
     _mk_mod("homeassistant.helpers")
     aio_cli = _mk_mod("homeassistant.helpers.aiohttp_client")
@@ -198,7 +199,12 @@ def _install_ha_stubs_if_missing() -> None:
     http_m.StaticPathConfig = lambda *a, **kw: (a, kw)
 
     sens = _mk_mod("homeassistant.components.sensor")
-    sens.SensorDeviceClass = types.SimpleNamespace(DATA_RATE="data_rate", TEMPERATURE="temperature", TIMESTAMP="timestamp")
+    sens.SensorDeviceClass = types.SimpleNamespace(
+        DATA_RATE="data_rate",
+        TEMPERATURE="temperature",
+        TIMESTAMP="timestamp",
+        SIGNAL_STRENGTH="signal_strength",
+    )
     sens.SensorStateClass = types.SimpleNamespace(MEASUREMENT="measurement")
 
     class SensorEntityDescription:
@@ -240,6 +246,26 @@ def _install_ha_stubs_if_missing() -> None:
     dt.SourceType = types.SimpleNamespace(ROUTER="router")
     dt_ce = _mk_mod("homeassistant.components.device_tracker.config_entry")
     dt_ce.ScannerEntity = object
+
+    mp = _mk_mod("homeassistant.components.media_player")
+    mp.MediaPlayerDeviceClass = types.SimpleNamespace(RECEIVER="receiver", TV="tv")
+    mp.MediaPlayerEntity = object
+    mp.MediaPlayerEntityFeature = types.SimpleNamespace(
+        PLAY=1,
+        PAUSE=2,
+        NEXT_TRACK=4,
+        PREVIOUS_TRACK=8,
+        TURN_ON=16,
+        TURN_OFF=32,
+        VOLUME_STEP=64,
+        VOLUME_MUTE=128,
+    )
+    mp.MediaPlayerState = types.SimpleNamespace(
+        ON="on",
+        OFF="off",
+        STANDBY="standby",
+        IDLE="idle",
+    )
 
 
 _install_ha_stubs_if_missing()
@@ -295,3 +321,6 @@ class FakeClientSession:
 
     def post(self, url: str, **kwargs: Any) -> FakeHttpResponse:
         return self.request("POST", url, **kwargs)
+
+    def ws_connect(self, url: str, **kwargs: Any) -> FakeHttpResponse:
+        return self.request("WS", url, **kwargs)

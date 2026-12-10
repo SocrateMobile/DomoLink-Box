@@ -23,17 +23,50 @@ from ..models import (
     CallDirection,
     CallEntry,
     LanHost,
+    PlayerPowerState,
+    RemoteCommand,
+    RepeaterLinkType,
+    TvPlayer,
     WanStatus,
+    WifiRepeater,
     WifiStatus,
 )
 from .base import (
     BaseBoxDriver,
     BoxAuthError,
     BoxDriverError,
+    BoxUnsupportedActionError,
     classify_network_error,
     safe_float,
     safe_int,
 )
+
+_FREEBOX_REMOTE_KEYS: dict[RemoteCommand, str] = {
+    "power": "power",
+    "ok": "ok",
+    "up": "up",
+    "down": "down",
+    "left": "left",
+    "right": "right",
+    "back": "red",
+    "home": "home",
+    "vol_up": "vol_inc",
+    "vol_down": "vol_dec",
+    "mute": "mute",
+    "ch_up": "prgm_inc",
+    "ch_down": "prgm_dec",
+    "play_pause": "play",
+    "0": "0",
+    "1": "1",
+    "2": "2",
+    "3": "3",
+    "4": "4",
+    "5": "5",
+    "6": "6",
+    "7": "7",
+    "8": "8",
+    "9": "9",
+}
 
 
 def compute_freebox_hmac(app_token: str, challenge: str) -> str:
@@ -59,10 +92,12 @@ class FreeboxDriver(BaseBoxDriver):
         app_id: str = FREEBOX_APP_ID,
         app_token: str = "",
         api_version: str = "v11",
+        remote_code: str = "",
     ) -> None:
         super().__init__(session, host=host, port=port, use_https=use_https)
         self.app_id = app_id or FREEBOX_APP_ID
         self.app_token = app_token
+        self.remote_code = remote_code.strip()
         ver = str(api_version or "v11").split(".")[0]
         self.api_version = ver if ver.startswith("v") else f"v{ver}"
         self.session_token: str | None = None
@@ -229,16 +264,26 @@ class FreeboxDriver(BaseBoxDriver):
 
     async def async_fetch_snapshot(self) -> BoxSnapshot:
         """Fetch Freebox status and normalize into BoxSnapshot."""
-        conn_resp, sys_resp, wifi_cfg, wifi_bss, custom_keys, lan_hosts, call_logs = (
-            await asyncio.gather(
-                self._raw_request("GET", "connection/"),
-                self._raw_request("GET", "system/"),
-                self._optional_get("wifi/config/"),
-                self._optional_get("wifi/bss/"),
-                self._optional_get("wifi/custom_key/"),
-                self._optional_get("lan/browser/pub/"),
-                self._optional_get("call/log/"),
-            )
+        (
+            conn_resp,
+            sys_resp,
+            wifi_cfg,
+            wifi_bss,
+            wifi_aps,
+            custom_keys,
+            lan_hosts,
+            call_logs,
+            players_raw,
+        ) = await asyncio.gather(
+            self._raw_request("GET", "connection/"),
+            self._raw_request("GET", "system/"),
+            self._optional_get("wifi/config/"),
+            self._optional_get("wifi/bss/"),
+            self._optional_get("wifi/ap/"),
+            self._optional_get("wifi/custom_key/"),
+            self._optional_get("lan/browser/pub/"),
+            self._optional_get("call/log/"),
+            self._optional_get("player/"),
         )
 
         conn = conn_resp.get("result") or {}
@@ -402,6 +447,176 @@ class FreeboxDriver(BaseBoxDriver):
                     )
                 )
 
+        # Repeaters & TV Players discovery
+        repeaters: list[WifiRepeater] = []
+        seen_rep_ids: set[str] = set()
+        ap_client_counts: dict[str, int] = {}
+        host_by_mac: dict[str, dict[str, Any]] = {}
+        if isinstance(lan_hosts, list):
+            for h in lan_hosts:
+                if not isinstance(h, dict):
+                    continue
+                l2 = h.get("l2ident") or {}
+                mac = str(l2.get("id") or h.get("id") or "").upper()
+                if mac:
+                    host_by_mac[mac] = h
+                ap_info = h.get("access_point") or {}
+                ap_uid = str(ap_info.get("mac") or ap_info.get("uid") or "").upper()
+                if ap_uid and h.get("active"):
+                    ap_client_counts[ap_uid] = ap_client_counts.get(ap_uid, 0) + 1
+
+                htype = str(h.get("host_type") or "").lower()
+                pname = str(h.get("primary_name") or "").lower()
+                vname = str(h.get("vendor_name") or "").lower()
+                if "repeater" in htype or "repeater" in pname or "répéteur" in pname or "repeteur" in pname or "freebox repeater" in vname:
+                    rep_id = mac.replace(":", "").lower() or str(h.get("id") or "")
+                    if rep_id and rep_id not in seen_rep_ids:
+                        seen_rep_ids.add(rep_id)
+                        ipv4 = next(
+                            (
+                                str(l3.get("addr"))
+                                for l3 in (h.get("l3connectivities") or [])
+                                if isinstance(l3, dict) and l3.get("af") == "ipv4" and l3.get("addr")
+                            ),
+                            None,
+                        )
+                        conn_t = str((h.get("access_point") or {}).get("connectivity_type") or "").lower()
+                        link_t: RepeaterLinkType = (
+                            "ethernet" if "ethernet" in conn_t else ("wifi" if "wifi" in conn_t else ("freeplug" if "plc" in conn_t or "freeplug" in conn_t else "unknown"))
+                        )
+                        rssi_val = safe_int(((h.get("access_point") or {}).get("wifi_information") or {}).get("signal"), 0) or None
+                        repeaters.append(
+                            WifiRepeater(
+                                id=rep_id,
+                                name=str(h.get("primary_name") or "Répéteur Wi-Fi Freebox"),
+                                model=str(h.get("vendor_name") or "Répéteur Wi-Fi Pop"),
+                                mac=mac or None,
+                                ipv4=ipv4,
+                                online=bool(h.get("active", False)),
+                                link_type=link_t,
+                                signal_dbm=rssi_val,
+                                connected_clients=None,
+                            )
+                        )
+
+        for rep in repeaters:
+            if rep.mac and rep.mac in ap_client_counts:
+                rep.connected_clients = ap_client_counts[rep.mac]
+
+        if isinstance(wifi_aps, list):
+            for ap in wifi_aps:
+                if not isinstance(ap, dict):
+                    continue
+                ap_name = str(ap.get("name") or "")
+                ap_id = str(ap.get("id") or ap.get("uid") or "")
+                if "repeater" in ap_name.lower() or "répéteur" in ap_name.lower():
+                    norm_id = ap_id.replace(":", "").lower()
+                    if norm_id and norm_id not in seen_rep_ids:
+                        seen_rep_ids.add(norm_id)
+                        st = ap.get("status") or {}
+                        repeaters.append(
+                            WifiRepeater(
+                                id=norm_id,
+                                name=ap_name or "Répéteur Wi-Fi Freebox",
+                                model="Répéteur Wi-Fi Freebox",
+                                online=(str(st.get("state") or "").lower() in ("active", "up", "connected")),
+                                link_type="wifi",
+                            )
+                        )
+
+        players: list[TvPlayer] = []
+        seen_player_ids: set[str] = set()
+        if isinstance(players_raw, list) and players_raw:
+            status_results = await asyncio.gather(
+                *[
+                    self._optional_get(f"player/{p.get('id')}/api/v6/status/")
+                    for p in players_raw
+                    if isinstance(p, dict) and p.get("id") is not None
+                ],
+                return_exceptions=True,
+            )
+            status_idx = 0
+            for p in players_raw:
+                if not isinstance(p, dict) or p.get("id") is None:
+                    continue
+                pid = str(p["id"])
+                st_res = status_results[status_idx] if status_idx < len(status_results) else None
+                status_idx += 1
+                st_dict = st_res if isinstance(st_res, dict) else {}
+                raw_power = str(st_dict.get("power_state") or "").lower()
+                power_state: PlayerPowerState = (
+                    "on"
+                    if raw_power == "running"
+                    else ("standby" if raw_power == "standby" else ("off" if not p.get("reachable", True) else "unknown"))
+                )
+                fg = st_dict.get("foreground_app") if isinstance(st_dict.get("foreground_app"), dict) else {}
+                pl_st = st_dict.get("player") if isinstance(st_dict.get("player"), dict) else {}
+                current_app = str(fg.get("package") or pl_st.get("name") or "") or None
+                mac = str(p.get("mac") or "").upper() or None
+                host_match = host_by_mac.get(mac) if mac else None
+                ipv4 = None
+                if host_match:
+                    ipv4 = next(
+                        (
+                            str(l3.get("addr"))
+                            for l3 in (host_match.get("l3connectivities") or [])
+                            if isinstance(l3, dict) and l3.get("af") == "ipv4" and l3.get("addr")
+                        ),
+                        None,
+                    )
+                norm_pid = f"player_{pid}"
+                seen_player_ids.add(mac or norm_pid)
+                players.append(
+                    TvPlayer(
+                        id=norm_pid,
+                        name=str(p.get("device_name") or p.get("device_model") or f"Freebox Player {pid}"),
+                        model=str(p.get("device_model") or "Freebox Player"),
+                        mac=mac,
+                        ipv4=ipv4,
+                        online=bool(p.get("reachable", False)),
+                        power_state=power_state,
+                        current_app=current_app,
+                        supports_remote=bool(self.remote_code and ipv4) or True,
+                        supports_power_toggle=bool(self.remote_code and ipv4),
+                        supports_volume=bool(self.remote_code and ipv4) or True,
+                        api_id=pid,
+                    )
+                )
+
+        if isinstance(lan_hosts, list):
+            for h in lan_hosts:
+                if not isinstance(h, dict):
+                    continue
+                htype = str(h.get("host_type") or "").lower()
+                if htype != "freebox_player":
+                    continue
+                mac = str((h.get("l2ident") or {}).get("id") or h.get("id") or "").upper()
+                if not mac or mac in seen_player_ids:
+                    continue
+                seen_player_ids.add(mac)
+                ipv4 = next(
+                    (
+                        str(l3.get("addr"))
+                        for l3 in (h.get("l3connectivities") or [])
+                        if isinstance(l3, dict) and l3.get("af") == "ipv4" and l3.get("addr")
+                    ),
+                    None,
+                )
+                players.append(
+                    TvPlayer(
+                        id=mac.replace(":", "").lower(),
+                        name=str(h.get("primary_name") or "Freebox Player"),
+                        model=str(h.get("vendor_name") or "Freebox Player"),
+                        mac=mac,
+                        ipv4=ipv4,
+                        online=bool(h.get("active", False)),
+                        power_state="on" if h.get("active") else "off",
+                        supports_remote=bool(self.remote_code and ipv4),
+                        supports_power_toggle=bool(self.remote_code and ipv4),
+                        supports_volume=bool(self.remote_code and ipv4),
+                    )
+                )
+
         capabilities = BoxCapabilities(
             supports_wifi_toggle=True,
             supports_guest_wifi=isinstance(custom_keys, list),
@@ -410,6 +625,10 @@ class FreeboxDriver(BaseBoxDriver):
             supports_wps=False,
             supports_call_log=isinstance(call_logs, list),
             supports_temperature=(cpu_temp is not None),
+            supports_repeaters=bool(repeaters) or isinstance(wifi_aps, list),
+            supports_tv_players=bool(players) or isinstance(players_raw, list),
+            supports_player_remote=any(p.supports_remote for p in players),
+            supports_repeater_reboot=False,
         )
 
         return BoxSnapshot(
@@ -419,6 +638,8 @@ class FreeboxDriver(BaseBoxDriver):
             wifi=wifi,
             hosts=hosts,
             calls=calls,
+            repeaters=repeaters,
+            players=players,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
@@ -450,3 +671,45 @@ class FreeboxDriver(BaseBoxDriver):
     async def async_reboot(self) -> None:
         """Reboot the Freebox Server."""
         await self._raw_request("POST", "system/reboot/")
+
+    async def async_send_player_command(
+        self, player: TvPlayer, command: RemoteCommand
+    ) -> None:
+        """Send remote key to a Freebox Player (via HTTP remote_control or mediactrl)."""
+        fbx_key = _FREEBOX_REMOTE_KEYS.get(command)
+        if not fbx_key:
+            raise BoxUnsupportedActionError(f"Unsupported Freebox player command: {command}")
+
+        if self.remote_code and player.ipv4:
+            url = f"http://{player.ipv4}/pub/remote_control"
+            try:
+                async with self._session.get(
+                    url,
+                    params={"code": self.remote_code, "key": fbx_key},
+                    timeout=aiohttp.ClientTimeout(total=3),
+                ) as resp:
+                    if resp.status >= 400:
+                        raise BoxDriverError(f"Freebox Player HTTP {resp.status}")
+                return
+            except BoxDriverError:
+                raise
+            except Exception as err:
+                raise classify_network_error(err, "Freebox Player remote failed") from err
+
+        if player.api_id and command in ("play_pause", "vol_up", "vol_down", "mute"):
+            action_map = {
+                "play_pause": "play_pause",
+                "vol_up": "volume_up",
+                "vol_down": "volume_down",
+                "mute": "mute",
+            }
+            await self._raw_request(
+                "POST",
+                f"player/{player.api_id}/api/v6/control/mediactrl/",
+                json_body={"cmd": action_map[command]},
+            )
+            return
+
+        raise BoxUnsupportedActionError(
+            "Configurez le code télécommande Freebox dans les options pour piloter cette touche."
+        )

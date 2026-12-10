@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -18,17 +19,50 @@ from ..models import (
     CallDirection,
     CallEntry,
     LanHost,
+    PlayerPowerState,
+    RemoteCommand,
+    RepeaterLinkType,
+    TvPlayer,
     WanStatus,
+    WifiRepeater,
     WifiStatus,
 )
 from .base import (
     BaseBoxDriver,
     BoxAuthError,
     BoxDriverError,
+    BoxUnsupportedActionError,
     classify_network_error,
     safe_float,
     safe_int,
 )
+
+_SFR_KEY_MAP: dict[RemoteCommand, str] = {
+    "power": "POWER",
+    "ok": "OK",
+    "up": "UP",
+    "down": "DOWN",
+    "left": "LEFT",
+    "right": "RIGHT",
+    "back": "RETURN",
+    "home": "HOME",
+    "vol_up": "VUP",
+    "vol_down": "VDOWN",
+    "mute": "MUTE",
+    "ch_up": "PUP",
+    "ch_down": "PDOWN",
+    "play_pause": "PLAYPAUSE",
+    "0": "0",
+    "1": "1",
+    "2": "2",
+    "3": "3",
+    "4": "4",
+    "5": "5",
+    "6": "6",
+    "7": "7",
+    "8": "8",
+    "9": "9",
+}
 
 
 def compute_sfr_auth_hash(
@@ -196,6 +230,20 @@ class SfrBoxDriver(BaseBoxDriver):
         except BoxDriverError:
             return None
 
+    async def _probe_sfr_stb(self, ip: str) -> bool:
+        """Probe SFR STB7/STB8 WebSocket on port 7682 (2s timeout)."""
+        try:
+            async with self._session.ws_connect(
+                f"ws://{ip}:7682",
+                timeout=aiohttp.ClientTimeout(total=2),
+            ) as ws:
+                await ws.send_str(
+                    json.dumps({"Params": {"Token": "LAN", "Action": "GetStatus"}})
+                )
+                return True
+        except Exception:
+            return False
+
     async def async_fetch_snapshot(self) -> BoxSnapshot:
         """Fetch SFR Box state across XML methods and normalize into BoxSnapshot."""
         need_auth = bool(self.password)
@@ -322,6 +370,66 @@ class SfrBoxDriver(BaseBoxDriver):
                     )
                 )
 
+        # Repeaters & SFR TV Decoders discovery
+        repeaters: list[WifiRepeater] = []
+        stb_candidates: list[dict[str, str]] = []
+        for h in hosts:
+            hname = h.hostname.lower()
+            if any(k in hname for k in ("repeater", "repeteur", "répéteur", "smart-wifi", "sfr-rep")):
+                link_t: RepeaterLinkType = (
+                    "wifi" if h.connection_type == "wifi" else ("ethernet" if h.connection_type == "ethernet" else "unknown")
+                )
+                repeaters.append(
+                    WifiRepeater(
+                        id=h.mac.replace(":", "").lower(),
+                        name=h.hostname,
+                        model="Répéteur Smart Wi-Fi SFR",
+                        mac=h.mac,
+                        ipv4=h.ipv4,
+                        online=h.active,
+                        link_type=link_t,
+                    )
+                )
+            elif any(k in hname for k in ("stb", "decodeur", "décodeur", "box8-tv", "connect-tv", "sfr-tv")):
+                stb_candidates.append(
+                    {
+                        "mac": h.mac,
+                        "name": h.hostname,
+                        "ip": h.ipv4 or "",
+                        "active": "1" if h.active else "0",
+                    }
+                )
+
+        stb_probes = await asyncio.gather(
+            *[
+                self._probe_sfr_stb(c["ip"])
+                if c["active"] == "1" and c["ip"]
+                else asyncio.sleep(0, result=False)
+                for c in stb_candidates
+            ],
+            return_exceptions=True,
+        )
+        players: list[TvPlayer] = []
+        for c, probe in zip(stb_candidates, stb_probes):
+            active = c["active"] == "1"
+            ws_ok = probe is True
+            ip = c["ip"] or None
+            pstate: PlayerPowerState = "on" if (active and ws_ok) else ("off" if not active else "unknown")
+            players.append(
+                TvPlayer(
+                    id=c["mac"].replace(":", "").lower(),
+                    name=c["name"],
+                    model="Décodeur TV SFR",
+                    mac=c["mac"],
+                    ipv4=ip,
+                    online=active,
+                    power_state=pstate,
+                    supports_remote=bool(ip and ws_ok),
+                    supports_power_toggle=bool(ip and ws_ok),
+                    supports_volume=bool(ip and ws_ok),
+                )
+            )
+
         capabilities = BoxCapabilities(
             supports_wifi_toggle=need_auth,
             supports_guest_wifi=False,
@@ -330,6 +438,10 @@ class SfrBoxDriver(BaseBoxDriver):
             supports_wps=False,
             supports_call_log=(voip_root is not None),
             supports_temperature=(cpu_temp is not None),
+            supports_repeaters=bool(repeaters),
+            supports_tv_players=bool(players),
+            supports_player_remote=any(p.supports_remote for p in players),
+            supports_repeater_reboot=False,
         )
 
         return BoxSnapshot(
@@ -339,6 +451,8 @@ class SfrBoxDriver(BaseBoxDriver):
             wifi=wifi,
             hosts=hosts,
             calls=calls,
+            repeaters=repeaters,
+            players=players,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
@@ -347,6 +461,33 @@ class SfrBoxDriver(BaseBoxDriver):
             raise BoxDriverError("Guest Wi-Fi toggle is not exposed by SFR XML API v1.0")
         method = "wlan.enable" if enabled else "wlan.disable"
         await self._xml_call(method, http_method="POST", require_auth=True)
+
+    async def async_send_player_command(
+        self, player: TvPlayer, command: RemoteCommand
+    ) -> None:
+        """Send ButtonEvent JSON over WebSocket port 7682 to SFR STB7/STB8."""
+        if not player.ipv4:
+            raise BoxUnsupportedActionError("IP address missing for SFR TV decoder")
+        key_name = _SFR_KEY_MAP.get(command)
+        if not key_name:
+            raise BoxUnsupportedActionError(f"Unsupported SFR TV command: {command}")
+        payload = {
+            "Params": {
+                "Token": "LAN",
+                "DeviceSoftVersion": "11.2.2",
+                "Action": "ButtonEvent",
+                "Press": [key_name],
+                "DeviceModel": "HomeAssistant",
+            }
+        }
+        try:
+            async with self._session.ws_connect(
+                f"ws://{player.ipv4}:7682",
+                timeout=aiohttp.ClientTimeout(total=3),
+            ) as ws:
+                await ws.send_str(json.dumps(payload))
+        except Exception as err:
+            raise classify_network_error(err, "SFR TV remote control failed") from err
 
     async def async_reboot(self) -> None:
         """Trigger SFR Box reboot."""

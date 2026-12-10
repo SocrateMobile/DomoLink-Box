@@ -11,7 +11,7 @@ from homeassistant.components.button import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -73,6 +73,34 @@ class DomoLinkBoxButton(CoordinatorEntity[DomoLinkBoxCoordinator], ButtonEntity)
         await self.entity_description.press_fn(self.coordinator)
 
 
+class DomoLinkBoxRepeaterRebootButton(
+    CoordinatorEntity[DomoLinkBoxCoordinator], ButtonEntity
+):
+    """Reboot button for a discovered Wi-Fi repeater (when supported)."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Redémarrer"
+    _attr_icon = "mdi:restart"
+    _attr_device_class = ButtonDeviceClass.RESTART
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: DomoLinkBoxCoordinator, repeater_id: str) -> None:
+        super().__init__(coordinator)
+        self._repeater_id = repeater_id
+        self._attr_unique_id = f"{coordinator.unique_box_id}_rep_{repeater_id}_reboot"
+        rep = next((r for r in (coordinator.data.repeaters if coordinator.data else []) if r.id == repeater_id), None)
+        if rep is not None:
+            self._attr_device_info = coordinator.repeater_device_info(rep)
+
+    async def async_press(self) -> None:
+        snap = self.coordinator.data
+        if snap is None:
+            return
+        rep = next((r for r in snap.repeaters if r.id == self._repeater_id), None)
+        if rep is not None:
+            await self.coordinator.driver.async_reboot_repeater(rep)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -81,3 +109,24 @@ async def async_setup_entry(
     """Set up DomoLink Box buttons."""
     coord: DomoLinkBoxCoordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([DomoLinkBoxButton(coord, desc) for desc in BUTTON_DESCRIPTIONS])
+
+    if not coord.subdevices_enabled:
+        return
+
+    added_rep_ids: set[str] = set()
+
+    @callback
+    def _discover_repeater_buttons() -> None:
+        cur = coord.data
+        if cur is None:
+            return
+        new_entities = []
+        for rep in cur.repeaters:
+            if rep.can_reboot and rep.id not in added_rep_ids:
+                added_rep_ids.add(rep.id)
+                new_entities.append(DomoLinkBoxRepeaterRebootButton(coord, rep.id))
+        if new_entities:
+            async_add_entities(new_entities)
+
+    _discover_repeater_buttons()
+    entry.async_on_unload(coord.async_add_listener(_discover_repeater_buttons))

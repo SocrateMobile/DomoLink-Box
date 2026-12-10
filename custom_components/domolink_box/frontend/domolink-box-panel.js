@@ -3,6 +3,7 @@
  * Zero external CDN dependencies. Strict _escapeHtml() sanitization on all dynamic strings.
  */
 import { buildWifiQrPayload, renderQrSvg } from "./qrcode-local.js";
+import { renderHardwareSvg } from "./hardware-icons.js";
 
 const OPERATOR_THEMES = {
   freebox: { label: "Freebox", accent: "#ef4444", glow: "rgba(239, 68, 68, 0.22)", badge: "FREE" },
@@ -200,6 +201,17 @@ class DomoLinkBoxPanel extends HTMLElement {
           background: #161b22; border: 1px solid rgba(255, 255, 255, 0.14);
           border-radius: 16px; padding: 24px; max-width: 420px; width: 90%;
         }
+        .section-title { font-size: 14px; font-weight: 700; margin: 18px 0 10px; color: #f0f6fc; }
+        .badge-link {
+          display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px;
+          background: rgba(255, 255, 255, 0.08); color: #93c5fd; margin-left: 6px;
+        }
+        .remote-pad {
+          margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08);
+          display: flex; flex-direction: column; gap: 8px; align-items: center;
+        }
+        .remote-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+        .remote-btn { min-width: 46px; padding: 7px 10px; font-size: 12px; }
       </style>
     `;
 
@@ -220,6 +232,8 @@ class DomoLinkBoxPanel extends HTMLElement {
     const caps = box.capabilities || {};
     const hosts = Array.isArray(box.hosts) ? box.hosts : [];
     const calls = Array.isArray(box.calls) ? box.calls : [];
+    const repeaters = Array.isArray(box.repeaters) ? box.repeaters : [];
+    const players = Array.isArray(box.players) ? box.players : [];
     const onlineHosts = hosts.filter((h) => h.active).length;
 
     const selectorHtml = this._boxes.length > 1
@@ -408,12 +422,111 @@ class DomoLinkBoxPanel extends HTMLElement {
           </table>
         </div>
       `;
+    } else if (this._activeTab === "equipments") {
+      const repHtml = repeaters.length === 0
+        ? '<div class="card"><div class="sub">Aucun répéteur Wi-Fi détecté sur le réseau local.</div></div>'
+        : `<div class="grid">${repeaters
+            .map(
+              (r) => `<div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                  <div style="display:flex;align-items:center;gap:10px;">
+                    ${renderHardwareSvg("repeater", dev.operator, r.model, theme.accent, 40)}
+                    <div>
+                      <strong>${_escapeHtml(r.name)}</strong>
+                      <div class="sub">${_escapeHtml(r.model)}<span class="badge-link">${_escapeHtml((r.link_type || "unknown").toUpperCase())}</span></div>
+                    </div>
+                  </div>
+                  <span class="${r.online ? "pill-ok" : "pill-ko"}">${r.online ? "● En ligne" : "● Hors ligne"}</span>
+                </div>
+                <div class="kpi-meta" style="margin-top:10px;">
+                  IP : <code>${_escapeHtml(r.ipv4 || "—")}</code> • MAC : <code>${_escapeHtml(r.mac || "—")}</code>
+                </div>
+                <div class="kpi-meta">
+                  ${r.signal_dbm !== null && r.signal_dbm !== undefined ? `Signal : ${_escapeHtml(r.signal_dbm)} dBm • ` : ""}
+                  ${r.connected_clients !== null && r.connected_clients !== undefined ? `Clients : ${_escapeHtml(r.connected_clients)}` : ""}
+                </div>
+                ${
+                  r.can_reboot
+                    ? `<div style="margin-top:12px;"><button class="danger btn-reboot-rep" data-rep="${_escapeHtml(r.id)}">Redémarrer le répéteur</button></div>`
+                    : ""
+                }
+              </div>`
+            )
+            .join("")}</div>`;
+
+      const plHtml = players.length === 0
+        ? '<div class="card"><div class="sub">Aucun Player / Décodeur TV détecté sur le réseau local.</div></div>'
+        : `<div class="grid">${players
+            .map(
+              (p) => `<div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                  <div style="display:flex;align-items:center;gap:10px;">
+                    ${renderHardwareSvg("player", dev.operator, p.model, theme.accent, 42)}
+                    <div>
+                      <strong>${_escapeHtml(p.name)}</strong>
+                      <div class="sub">${_escapeHtml(p.model)}${p.current_app ? ` • ${_escapeHtml(p.current_app)}` : ""}</div>
+                    </div>
+                  </div>
+                  <span class="${p.online ? "pill-ok" : "pill-ko"}">${
+                    p.power_state === "on"
+                      ? "● Allumé"
+                      : p.power_state === "standby"
+                        ? "● Veille"
+                        : p.online
+                          ? "● En ligne"
+                          : "● Hors ligne"
+                  }</span>
+                </div>
+                <div class="kpi-meta" style="margin-top:10px;">
+                  IP : <code>${_escapeHtml(p.ipv4 || "—")}</code> • MAC : <code>${_escapeHtml(p.mac || "—")}</code>
+                </div>
+                ${
+                  p.supports_remote
+                    ? `<div class="remote-pad">
+                        <div class="remote-row">
+                          <button class="remote-btn danger btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="power" title="Allumer / Veille">⏻</button>
+                          <button class="remote-btn btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="home" title="Accueil">⌂</button>
+                          <button class="remote-btn btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="back" title="Retour">↩</button>
+                          <button class="remote-btn btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="mute" title="Muet">🔇</button>
+                        </div>
+                        <div class="remote-row">
+                          <button class="remote-btn btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="up">▲</button>
+                        </div>
+                        <div class="remote-row">
+                          <button class="remote-btn btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="left">◀</button>
+                          <button class="remote-btn primary btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="ok">OK</button>
+                          <button class="remote-btn btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="right">▶</button>
+                        </div>
+                        <div class="remote-row">
+                          <button class="remote-btn btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="down">▼</button>
+                        </div>
+                        <div class="remote-row">
+                          <button class="remote-btn btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="vol_down">Vol -</button>
+                          <button class="remote-btn btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="play_pause">⏯</button>
+                          <button class="remote-btn btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="vol_up">Vol +</button>
+                          <button class="remote-btn btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="ch_down">Ch -</button>
+                          <button class="remote-btn btn-remote-cmd" data-player="${_escapeHtml(p.id)}" data-cmd="ch_up">Ch +</button>
+                        </div>
+                      </div>`
+                    : `<div class="kpi-meta" style="margin-top:10px;">Supervision seule (télécommande locale indisponible)</div>`
+                }
+              </div>`
+            )
+            .join("")}</div>`;
+
+      tabContent = `
+        <div class="section-title">Répéteurs Wi-Fi (${repeaters.length})</div>
+        ${repHtml}
+        <div class="section-title">Players & Décodeurs TV (${players.length})</div>
+        ${plHtml}
+      `;
     }
 
     this.shadowRoot.innerHTML = `${styles}
       <div class="wrap">
         <div class="topbar">
           <div class="brand">
+            ${renderHardwareSvg("box", dev.operator, dev.model_name, theme.accent, 46)}
             <span class="badge-op">${_escapeHtml(theme.badge)}</span>
             <div>
               <h1>${_escapeHtml(dev.model_name || theme.label)}</h1>
@@ -429,6 +542,7 @@ class DomoLinkBoxPanel extends HTMLElement {
         <div class="tabs">
           <button class="tab ${this._activeTab === "overview" ? "active" : ""}" data-tab="overview">Vue d'ensemble</button>
           <button class="tab ${this._activeTab === "hosts" ? "active" : ""}" data-tab="hosts">Appareils LAN (${onlineHosts})</button>
+          <button class="tab ${this._activeTab === "equipments" ? "active" : ""}" data-tab="equipments">Répéteurs & TV (${repeaters.length + players.length})</button>
           <button class="tab ${this._activeTab === "wifi" ? "active" : ""}" data-tab="wifi">Wi-Fi & Invité</button>
           ${
             caps.supports_call_log
@@ -574,6 +688,31 @@ class DomoLinkBoxPanel extends HTMLElement {
           "Ordre de redémarrage envoyé à la box"
         );
     }
+
+    sr.querySelectorAll(".btn-remote-cmd").forEach((btn) => {
+      btn.onclick = () =>
+        this._callAdminWs(
+          {
+            type: "domolink_box/player_command",
+            entry_id: box.entry_id,
+            player_id: btn.dataset.player,
+            command: btn.dataset.cmd,
+          },
+          `Commande ${btn.dataset.cmd} envoyée`
+        );
+    });
+
+    sr.querySelectorAll(".btn-reboot-rep").forEach((btn) => {
+      btn.onclick = () =>
+        this._callAdminWs(
+          {
+            type: "domolink_box/reboot_repeater",
+            entry_id: box.entry_id,
+            repeater_id: btn.dataset.rep,
+          },
+          "Redémarrage du répéteur demandé"
+        );
+    });
   }
 }
 

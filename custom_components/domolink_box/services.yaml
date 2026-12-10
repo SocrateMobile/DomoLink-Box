@@ -20,6 +20,44 @@ refresh:
       selector:
         text:
 
+send_player_command:
+  name: Envoyer une commande au Player TV
+  description: Envoie une touche de télécommande locale au Player / Décodeur TV découvert.
+  fields:
+    player_id:
+      name: Identifiant du Player TV
+      description: Identifiant interne du Player (ex. player_1 ou MAC sans deux-points).
+      required: true
+      selector:
+        text:
+    command:
+      name: Commande
+      description: Touche à simuler (power, ok, up, down, left, right, back, home, vol_up, vol_down, mute, ch_up, ch_down, play_pause, 0-9).
+      required: true
+      selector:
+        select:
+          options:
+            - power
+            - ok
+            - up
+            - down
+            - left
+            - right
+            - back
+            - home
+            - vol_up
+            - vol_down
+            - mute
+            - ch_up
+            - ch_down
+            - play_pause
+    entry_id:
+      name: Entrée de configuration
+      description: Identifiant optionnel de la box cible.
+      required: false
+      selector:
+        text:
+
 set_guest_wifi:
   name: Activer / Désactiver le Wi-Fi invité
   description: Active ou désactive l'accès Wi-Fi invité sur la box opérateur.
@@ -31,6 +69,44 @@ set_guest_wifi:
       default: true
       selector:
         boolean:
+    entry_id:
+      name: Entrée de configuration
+      description: Identifiant optionnel de la box cible.
+      required: false
+      selector:
+        text:
+
+send_player_command:
+  name: Envoyer une commande au Player TV
+  description: Envoie une touche de télécommande locale au Player / Décodeur TV découvert.
+  fields:
+    player_id:
+      name: Identifiant du Player TV
+      description: Identifiant interne du Player (ex. player_1 ou MAC sans deux-points).
+      required: true
+      selector:
+        text:
+    command:
+      name: Commande
+      description: Touche à simuler (power, ok, up, down, left, right, back, home, vol_up, vol_down, mute, ch_up, ch_down, play_pause, 0-9).
+      required: true
+      selector:
+        select:
+          options:
+            - power
+            - ok
+            - up
+            - down
+            - left
+            - right
+            - back
+            - home
+            - vol_up
+            - vol_down
+            - mute
+            - ch_up
+            - ch_down
+            - play_pause
     entry_id:
       name: Entrée de configuration
       description: Identifiant optionnel de la box cible.

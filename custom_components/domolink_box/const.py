@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -11,6 +11,7 @@ PLATFORMS: list[str] = [
     "switch",
     "button",
     "device_tracker",
+    "media_player",
 ]
 
 # Operators
@@ -67,11 +68,14 @@ CONF_SERIAL = "serial"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_ENABLE_TRACKERS = "enable_trackers"
 CONF_TRACKED_MACS = "tracked_macs"
+CONF_ENABLE_SUBDEVICES = "enable_subdevices"
+CONF_FREEBOX_REMOTE_CODE = "freebox_remote_code"
 
 DEFAULT_SCAN_INTERVAL = 30
 MIN_SCAN_INTERVAL = 15
 MAX_SCAN_INTERVAL = 300
 DEFAULT_ENABLE_TRACKERS = False
+DEFAULT_ENABLE_SUBDEVICES = True
 
 # Freebox App Identity
 FREEBOX_APP_ID = "fr.domolink.box"
@@ -83,6 +87,7 @@ FREEBOX_DEVICE_NAME = "Home Assistant"
 SERVICE_REBOOT = "reboot"
 SERVICE_REFRESH = "refresh"
 SERVICE_SET_GUEST_WIFI = "set_guest_wifi"
+SERVICE_SEND_PLAYER_COMMAND = "send_player_command"
 
 # WebSocket Commands
 WS_GET_SNAPSHOT = f"{DOMAIN}/get_snapshot"
@@ -91,6 +96,8 @@ WS_SET_WIFI = f"{DOMAIN}/set_wifi"
 WS_SET_LED = f"{DOMAIN}/set_led"
 WS_REBOOT = f"{DOMAIN}/reboot"
 WS_REFRESH_NOW = f"{DOMAIN}/refresh_now"
+WS_PLAYER_COMMAND = f"{DOMAIN}/player_command"
+WS_REBOOT_REPEATER = f"{DOMAIN}/reboot_repeater"
 
 # Diagnostics Redaction Keys
 TO_REDACT: set[str] = {
@@ -112,4 +119,5 @@ TO_REDACT: set[str] = {
     "number",
     "contact_name",
     "tracked_macs",
+    "freebox_remote_code",
 }

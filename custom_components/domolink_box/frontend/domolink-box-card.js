@@ -140,6 +140,16 @@
           </div>
           <div class="ftr">
             <span>Appareils : <strong style="color:#e6edf3">${_escapeHtml(counts.hosts_online || 0)}</strong></span>
+            ${
+              (counts.repeaters_total || 0) > 0
+                ? `<span>Répéteurs : <strong style="color:#e6edf3">${_escapeHtml(counts.repeaters_online || 0)}/${_escapeHtml(counts.repeaters_total)}</strong></span>`
+                : ""
+            }
+            ${
+              (counts.players_total || 0) > 0
+                ? `<span>TV : <strong style="color:#e6edf3">${_escapeHtml(counts.players_online || 0)}/${_escapeHtml(counts.players_total)}</strong></span>`
+                : ""
+            }
             <span>Wi-Fi : <strong style="color:${wifi.enabled ? "#34d399" : "#f87171"}">${wifi.enabled ? "ON" : "OFF"}</strong></span>
             ${
               b.cpu_temp_c !== null && b.cpu_temp_c !== undefined

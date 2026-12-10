@@ -16,7 +16,12 @@ from ..models import (
     CallDirection,
     CallEntry,
     LanHost,
+    PlayerPowerState,
+    RemoteCommand,
+    RepeaterLinkType,
+    TvPlayer,
     WanStatus,
+    WifiRepeater,
     WifiStatus,
 )
 from .base import (
@@ -24,11 +29,39 @@ from .base import (
     BoxAuthError,
     BoxDnsError,
     BoxDriverError,
+    BoxUnsupportedActionError,
     classify_network_error,
     is_dns_error,
     safe_float,
     safe_int,
 )
+
+_BBOX_REMOTE_KEYS: dict[RemoteCommand, str] = {
+    "power": "POWER",
+    "ok": "OK",
+    "up": "UP",
+    "down": "DOWN",
+    "left": "LEFT",
+    "right": "RIGHT",
+    "back": "BACK",
+    "home": "HOME",
+    "vol_up": "VOLUME_UP",
+    "vol_down": "VOLUME_DOWN",
+    "mute": "MUTE",
+    "ch_up": "CHANNEL_UP",
+    "ch_down": "CHANNEL_DOWN",
+    "play_pause": "PLAY_PAUSE",
+    "0": "0",
+    "1": "1",
+    "2": "2",
+    "3": "3",
+    "4": "4",
+    "5": "5",
+    "6": "6",
+    "7": "7",
+    "8": "8",
+    "9": "9",
+}
 
 
 def _unwrap_bbox(payload: Any) -> dict[str, Any]:
@@ -178,6 +211,21 @@ class BboxDriver(BaseBoxDriver):
         except BoxDriverError:
             return {}
 
+    async def _probe_bbox_tv(self, ip: str) -> dict[str, Any]:
+        """Probe Bbox TV local API on port 8080 (2s timeout)."""
+        try:
+            async with self._session.get(
+                f"http://{ip}:8080/api.bbox.lan/v0/media",
+                timeout=aiohttp.ClientTimeout(total=2),
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    if isinstance(data, dict):
+                        return data
+        except Exception:
+            pass
+        return {}
+
     async def async_fetch_snapshot(self) -> BoxSnapshot:
         """Fetch Bbox state across /api/v1 endpoints and build BoxSnapshot."""
         dev_raw, wan_ip_raw, wan_stats_raw, wifi_raw, hosts_raw, disp_raw, calls_raw = (
@@ -326,6 +374,77 @@ class BboxDriver(BaseBoxDriver):
                 )
             )
 
+        # Repeaters & Bbox TV discovery
+        repeaters: list[WifiRepeater] = []
+        stb_candidates: list[dict[str, Any]] = []
+        if isinstance(host_list, list):
+            for h in host_list:
+                if not isinstance(h, dict):
+                    continue
+                mac = str(h.get("macaddress") or "").upper()
+                if not mac:
+                    continue
+                hname = str(h.get("hostname") or "").lower()
+                dtype = str(h.get("devicetype") or "").lower()
+                link = str(h.get("link") or "").lower()
+                ip = str(h.get("ipaddress") or "") or None
+                active = safe_int(h.get("active")) == 1
+                rssi = safe_int((h.get("wireless") or {}).get("rssi"), 0) or None if isinstance(h.get("wireless"), dict) else None
+
+                if any(k in hname or k in dtype for k in ("repeater", "repeteur", "répéteur", "extender", "bbox-rep")):
+                    link_t: RepeaterLinkType = (
+                        "wifi" if ("wifi" in link or "wireless" in link) else ("ethernet" if "eth" in link else "unknown")
+                    )
+                    repeaters.append(
+                        WifiRepeater(
+                            id=mac.replace(":", "").lower(),
+                            name=str(h.get("hostname") or "Répéteur Wi-Fi Bbox"),
+                            model="Répéteur Wi-Fi Bouygues",
+                            mac=mac,
+                            ipv4=ip,
+                            online=active,
+                            link_type=link_t,
+                            signal_dbm=rssi,
+                        )
+                    )
+                elif dtype == "stb" or any(k in hname or k in dtype for k in ("bbox-tv", "bboxtv", "miami", "brooklyn", "bbox4k", "mstb")):
+                    stb_candidates.append(h)
+
+        tv_probes = await asyncio.gather(
+            *[
+                self._probe_bbox_tv(str(c.get("ipaddress")))
+                if safe_int(c.get("active")) == 1 and c.get("ipaddress")
+                else asyncio.sleep(0, result={})
+                for c in stb_candidates
+            ],
+            return_exceptions=True,
+        )
+        players: list[TvPlayer] = []
+        for c, probe in zip(stb_candidates, tv_probes):
+            mac = str(c.get("macaddress") or "").upper()
+            ip = str(c.get("ipaddress") or "") or None
+            active = safe_int(c.get("active")) == 1
+            probe_dict = probe if isinstance(probe, dict) else {}
+            pstate: PlayerPowerState = (
+                "on" if (active and probe_dict) else ("off" if not active else "unknown")
+            )
+            players.append(
+                TvPlayer(
+                    id=mac.replace(":", "").lower(),
+                    name=str(c.get("hostname") or "Décodeur Bbox TV"),
+                    model="Décodeur Bbox TV",
+                    mac=mac,
+                    ipv4=ip,
+                    online=active,
+                    power_state=pstate,
+                    current_app=str(probe_dict.get("mediaService") or "") or None,
+                    current_channel=str(probe_dict.get("mediaTitle") or "") or None,
+                    supports_remote=bool(ip and probe_dict),
+                    supports_power_toggle=bool(ip and probe_dict),
+                    supports_volume=bool(ip and probe_dict),
+                )
+            )
+
         capabilities = BoxCapabilities(
             supports_wifi_toggle=True,
             supports_guest_wifi=bool(guest_blk),
@@ -334,6 +453,10 @@ class BboxDriver(BaseBoxDriver):
             supports_wps=False,
             supports_call_log=bool(call_list),
             supports_temperature=(device.cpu_temp_c is not None),
+            supports_repeaters=bool(repeaters),
+            supports_tv_players=bool(players),
+            supports_player_remote=any(p.supports_remote for p in players),
+            supports_repeater_reboot=False,
         )
 
         return BoxSnapshot(
@@ -343,6 +466,8 @@ class BboxDriver(BaseBoxDriver):
             wifi=wifi,
             hosts=hosts,
             calls=calls,
+            repeaters=repeaters,
+            players=players,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
@@ -367,3 +492,25 @@ class BboxDriver(BaseBoxDriver):
         btoken = str(((tok_raw.get("device") or {}).get("token")) or "")
         params = {"btoken": btoken} if btoken else None
         await self._api_request("POST", "device/reboot", params=params)
+
+    async def async_send_player_command(
+        self, player: TvPlayer, command: RemoteCommand
+    ) -> None:
+        """Send remote key to Bbox TV local API on port 8080."""
+        if not player.ipv4:
+            raise BoxUnsupportedActionError("IP address missing for Bbox TV")
+        key_name = _BBOX_REMOTE_KEYS.get(command)
+        if not key_name:
+            raise BoxUnsupportedActionError(f"Unsupported Bbox TV command: {command}")
+        try:
+            async with self._session.post(
+                f"http://{player.ipv4}:8080/api.bbox.lan/v0/userinterface/remotecontroller",
+                json={"key": {"keyName": key_name, "keyType": "short"}},
+                timeout=aiohttp.ClientTimeout(total=3),
+            ) as resp:
+                if resp.status >= 400:
+                    raise BoxDriverError(f"Bbox TV HTTP {resp.status}")
+        except BoxDriverError:
+            raise
+        except Exception as err:
+            raise classify_network_error(err, "Bbox TV remote control failed") from err

@@ -19,7 +19,9 @@ from custom_components.domolink_box.models import (
     BoxSnapshot,
     CallEntry,
     LanHost,
+    TvPlayer,
     WanStatus,
+    WifiRepeater,
     WifiStatus,
 )
 from custom_components.domolink_box.sensor import SENSOR_DESCRIPTIONS
@@ -44,6 +46,8 @@ def _sample_sensitive_snapshot() -> BoxSnapshot:
             supports_guest_wifi_qr=True,
             supports_call_log=True,
             supports_temperature=True,
+            supports_repeaters=True,
+            supports_tv_players=True,
         ),
         wan=WanStatus(
             connected=True,
@@ -79,6 +83,30 @@ def _sample_sensitive_snapshot() -> BoxSnapshot:
                 duration_seconds=0,
             )
         ],
+        repeaters=[
+            WifiRepeater(
+                id="112233445566",
+                name="Répéteur Salon Secret",
+                mac="11:22:33:44:55:66",
+                ipv4="192.168.1.91",
+                online=True,
+                link_type="wifi",
+                signal_dbm=-54,
+                connected_clients=4,
+            )
+        ],
+        players=[
+            TvPlayer(
+                id="player_1",
+                name="Player TV Secret",
+                mac="66:55:44:33:22:11",
+                ipv4="192.168.1.92",
+                online=True,
+                power_state="on",
+                current_app="SecretTVApp",
+                current_channel="SecretChannel",
+            )
+        ],
     )
 
 
@@ -97,7 +125,15 @@ def test_panel_and_websocket_commands_enforce_require_admin() -> None:
     assert panels[0]["require_admin"] is True
 
     ws_cmds = {fn.__name__: fn for fn in hass.data.get("_ws_cmds", [])}
-    for admin_fn in ("ws_get_snapshot", "ws_set_wifi", "ws_set_led", "ws_reboot", "ws_refresh_now"):
+    for admin_fn in (
+        "ws_get_snapshot",
+        "ws_set_wifi",
+        "ws_set_led",
+        "ws_reboot",
+        "ws_refresh_now",
+        "ws_player_command",
+        "ws_reboot_repeater",
+    ):
         assert getattr(ws_cmds[admin_fn], "_ws_require_admin", False) is True, f"{admin_fn} missing @require_admin"
 
     # Card endpoint is intentionally non-admin and strictly sanitized
@@ -118,6 +154,14 @@ def test_no_pii_leaked_in_card_data_or_recorder_attributes() -> None:
         "Secret-Laptop",
         "0699887766",
         "Jean Dupont",
+        "11:22:33:44:55:66",
+        "192.168.1.91",
+        "Répéteur Salon Secret",
+        "66:55:44:33:22:11",
+        "192.168.1.92",
+        "Player TV Secret",
+        "SecretTVApp",
+        "SecretChannel",
     ]
 
     card_blob = json.dumps(snap.to_card_dict())

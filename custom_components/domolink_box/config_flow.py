@@ -23,7 +23,9 @@ from .const import (
     CONF_API_VERSION,
     CONF_APP_ID,
     CONF_APP_TOKEN,
+    CONF_ENABLE_SUBDEVICES,
     CONF_ENABLE_TRACKERS,
+    CONF_FREEBOX_REMOTE_CODE,
     CONF_HOST,
     CONF_MODEL_NAME,
     CONF_OPERATOR,
@@ -34,6 +36,7 @@ from .const import (
     CONF_TRACKED_MACS,
     CONF_USERNAME,
     CONF_USE_HTTPS,
+    DEFAULT_ENABLE_SUBDEVICES,
     DEFAULT_ENABLE_TRACKERS,
     DEFAULT_HOSTS_BY_OP,
     DEFAULT_SCAN_INTERVAL,
@@ -383,7 +386,10 @@ class DomoLinkBoxOptionsFlow(config_entries.OptionsFlow):
         opts = self.config_entry.options or {}
         current_interval = int(opts.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
         current_enable = bool(opts.get(CONF_ENABLE_TRACKERS, DEFAULT_ENABLE_TRACKERS))
+        current_subdevices = bool(opts.get(CONF_ENABLE_SUBDEVICES, DEFAULT_ENABLE_SUBDEVICES))
         current_macs = list(opts.get(CONF_TRACKED_MACS) or [])
+        current_remote_code = str(opts.get(CONF_FREEBOX_REMOTE_CODE) or "")
+        is_freebox = str(self.config_entry.data.get(CONF_OPERATOR) or "") == OP_FREEBOX
 
         # Collect known LAN hosts from live coordinator if loaded
         host_options: list[selector.SelectOptionDict] = []
@@ -404,21 +410,24 @@ class DomoLinkBoxOptionsFlow(config_entries.OptionsFlow):
             if m_up and m_up not in seen_macs:
                 host_options.append(selector.SelectOptionDict(value=m_up, label=m_up))
 
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_SCAN_INTERVAL, default=current_interval): vol.All(
-                    vol.Coerce(int),
-                    vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL),
-                ),
-                vol.Required(CONF_ENABLE_TRACKERS, default=current_enable): bool,
-                vol.Optional(CONF_TRACKED_MACS, default=current_macs): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=host_options,
-                        multiple=True,
-                        custom_value=True,
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-            }
-        )
+        fields: dict[Any, Any] = {
+            vol.Required(CONF_SCAN_INTERVAL, default=current_interval): vol.All(
+                vol.Coerce(int),
+                vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL),
+            ),
+            vol.Required(CONF_ENABLE_SUBDEVICES, default=current_subdevices): bool,
+            vol.Required(CONF_ENABLE_TRACKERS, default=current_enable): bool,
+            vol.Optional(CONF_TRACKED_MACS, default=current_macs): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=host_options,
+                    multiple=True,
+                    custom_value=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+        }
+        if is_freebox:
+            fields[vol.Optional(CONF_FREEBOX_REMOTE_CODE, default=current_remote_code)] = str
+
+        schema = vol.Schema(fields)
         return self.async_show_form(step_id="init", data_schema=schema)

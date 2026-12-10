@@ -7,6 +7,34 @@ from typing import Any, Literal
 
 OperatorType = Literal["freebox", "livebox", "bbox", "sfr"]
 CallDirection = Literal["missed", "incoming", "outgoing"]
+RepeaterLinkType = Literal["ethernet", "wifi", "freeplug", "unknown"]
+PlayerPowerState = Literal["on", "standby", "off", "unknown"]
+RemoteCommand = Literal[
+    "power",
+    "ok",
+    "up",
+    "down",
+    "left",
+    "right",
+    "back",
+    "home",
+    "vol_up",
+    "vol_down",
+    "mute",
+    "ch_up",
+    "ch_down",
+    "play_pause",
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+]
 
 
 def utc_now_iso() -> str:
@@ -26,6 +54,10 @@ class BoxCapabilities:
     supports_call_log: bool = False
     supports_temperature: bool = False
     supports_host_block: bool = False
+    supports_repeaters: bool = False
+    supports_tv_players: bool = False
+    supports_player_remote: bool = False
+    supports_repeater_reboot: bool = False
 
 
 @dataclass(slots=True)
@@ -95,6 +127,43 @@ class CallEntry:
 
 
 @dataclass(slots=True)
+class WifiRepeater:
+    """Normalized Wi-Fi repeater / mesh satellite node."""
+
+    id: str
+    name: str
+    model: str = "Répéteur Wi-Fi"
+    mac: str | None = None
+    ipv4: str | None = None
+    online: bool = False
+    link_type: RepeaterLinkType = "unknown"
+    signal_dbm: int | None = None
+    connected_clients: int | None = None
+    firmware_version: str | None = None
+    uptime_seconds: int | None = None
+    can_reboot: bool = False
+
+
+@dataclass(slots=True)
+class TvPlayer:
+    """Normalized ISP TV decoder / player."""
+
+    id: str
+    name: str
+    model: str = "Player TV"
+    mac: str | None = None
+    ipv4: str | None = None
+    online: bool = False
+    power_state: PlayerPowerState = "unknown"
+    current_app: str | None = None
+    current_channel: str | None = None
+    supports_remote: bool = False
+    supports_power_toggle: bool = False
+    supports_volume: bool = False
+    api_id: str | None = None
+
+
+@dataclass(slots=True)
 class BoxSnapshot:
     """Complete normalized snapshot of one ISP router."""
 
@@ -104,6 +173,8 @@ class BoxSnapshot:
     wifi: WifiStatus
     hosts: list[LanHost] = field(default_factory=list)
     calls: list[CallEntry] = field(default_factory=list)
+    repeaters: list[WifiRepeater] = field(default_factory=list)
+    players: list[TvPlayer] = field(default_factory=list)
     last_update_utc: str = field(default_factory=utc_now_iso)
 
     @property
@@ -125,6 +196,16 @@ class BoxSnapshot:
     def missed_calls_count(self) -> int:
         """Count missed calls in call log."""
         return sum(1 for c in self.calls if c.direction == "missed")
+
+    @property
+    def online_repeaters_count(self) -> int:
+        """Count currently online Wi-Fi repeaters."""
+        return sum(1 for r in self.repeaters if r.online)
+
+    @property
+    def online_players_count(self) -> int:
+        """Count currently reachable TV players."""
+        return sum(1 for p in self.players if p.online)
 
     def to_admin_dict(self) -> dict[str, Any]:
         """Serialize full snapshot for admin-only WebSocket endpoint."""
@@ -162,6 +243,10 @@ class BoxSnapshot:
                 "hosts_wifi": self.active_wifi_hosts_count,
                 "hosts_ethernet": self.active_ethernet_hosts_count,
                 "missed_calls": self.missed_calls_count,
+                "repeaters_online": self.online_repeaters_count,
+                "repeaters_total": len(self.repeaters),
+                "players_online": self.online_players_count,
+                "players_total": len(self.players),
             },
             "capabilities": asdict(self.capabilities),
             "last_update_utc": self.last_update_utc,

@@ -11,7 +11,7 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntityDescription,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -88,6 +88,49 @@ class DomoLinkBoxBinarySensor(
         return self.entity_description.attrs_fn(snap)
 
 
+class DomoLinkBoxSubdeviceConnectivity(
+    CoordinatorEntity[DomoLinkBoxCoordinator], BinarySensorEntity
+):
+    """Connectivity binary sensor for a discovered repeater or TV player."""
+
+    _attr_has_entity_name = True
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+
+    def __init__(
+        self,
+        coordinator: DomoLinkBoxCoordinator,
+        kind: str,
+        sub_id: str,
+    ) -> None:
+        super().__init__(coordinator)
+        self._kind = kind
+        self._sub_id = sub_id
+        self._attr_name = "Connexion"
+        if kind == "repeater":
+            self._attr_icon = "mdi:wifi-star"
+            self._attr_unique_id = f"{coordinator.unique_box_id}_rep_{sub_id}_online"
+            rep = next((r for r in (coordinator.data.repeaters if coordinator.data else []) if r.id == sub_id), None)
+            if rep is not None:
+                self._attr_device_info = coordinator.repeater_device_info(rep)
+        else:
+            self._attr_icon = "mdi:television-box"
+            self._attr_unique_id = f"{coordinator.unique_box_id}_stb_{sub_id}_online"
+            pl = next((p for p in (coordinator.data.players if coordinator.data else []) if p.id == sub_id), None)
+            if pl is not None:
+                self._attr_device_info = coordinator.player_device_info(pl)
+
+    @property
+    def is_on(self) -> bool | None:
+        snap = self.coordinator.data
+        if snap is None:
+            return None
+        if self._kind == "repeater":
+            rep = next((r for r in snap.repeaters if r.id == self._sub_id), None)
+            return rep.online if rep else None
+        pl = next((p for p in snap.players if p.id == self._sub_id), None)
+        return pl.online if pl else None
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -96,9 +139,36 @@ async def async_setup_entry(
     """Set up DomoLink Box binary sensors."""
     coord: DomoLinkBoxCoordinator = hass.data[DOMAIN][entry.entry_id]
     snap = coord.data
-    entities = [
+    entities: list[BinarySensorEntity] = [
         DomoLinkBoxBinarySensor(coord, desc)
         for desc in BINARY_DESCRIPTIONS
         if snap is not None and desc.exists_fn(snap)
     ]
     async_add_entities(entities)
+
+    if not coord.subdevices_enabled:
+        return
+
+    added_keys: set[str] = set()
+
+    @callback
+    def _discover_subdevices() -> None:
+        cur = coord.data
+        if cur is None:
+            return
+        new_entities: list[BinarySensorEntity] = []
+        for rep in cur.repeaters:
+            k = f"rep_{rep.id}"
+            if k not in added_keys:
+                added_keys.add(k)
+                new_entities.append(DomoLinkBoxSubdeviceConnectivity(coord, "repeater", rep.id))
+        for pl in cur.players:
+            k = f"stb_{pl.id}"
+            if k not in added_keys:
+                added_keys.add(k)
+                new_entities.append(DomoLinkBoxSubdeviceConnectivity(coord, "player", pl.id))
+        if new_entities:
+            async_add_entities(new_entities)
+
+    _discover_subdevices()
+    entry.async_on_unload(coord.async_add_listener(_discover_subdevices))

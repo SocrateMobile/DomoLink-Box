@@ -56,8 +56,10 @@
         "description": "Adjust polling interval and optionally select specific LAN devices to track as `device_tracker`.",
         "data": {
           "scan_interval": "Polling interval (seconds)",
+          "enable_subdevices": "Enable sub-devices (Wi-Fi Repeaters & TV Players)",
           "enable_trackers": "Enable LAN presence tracking (device_tracker)",
-          "tracked_macs": "Tracked LAN devices (MAC addresses)"
+          "tracked_macs": "Tracked LAN devices (MAC addresses)",
+          "freebox_remote_code": "Freebox network remote code (optional, 8 digits)"
         }
       }
     }

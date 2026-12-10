@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
+import time
 from typing import Any
 from urllib.parse import urlparse
 
@@ -15,17 +17,50 @@ from ..models import (
     CallDirection,
     CallEntry,
     LanHost,
+    PlayerPowerState,
+    RemoteCommand,
+    RepeaterLinkType,
+    TvPlayer,
     WanStatus,
+    WifiRepeater,
     WifiStatus,
 )
 from .base import (
     BaseBoxDriver,
     BoxAuthError,
     BoxDriverError,
+    BoxUnsupportedActionError,
     classify_network_error,
     safe_float,
     safe_int,
 )
+
+_ORANGE_KEY_MAP: dict[RemoteCommand, int] = {
+    "power": 116,
+    "vol_up": 115,
+    "vol_down": 114,
+    "mute": 113,
+    "ch_up": 402,
+    "ch_down": 403,
+    "ok": 352,
+    "up": 103,
+    "down": 108,
+    "left": 105,
+    "right": 106,
+    "back": 158,
+    "home": 139,
+    "play_pause": 164,
+    "0": 512,
+    "1": 513,
+    "2": 514,
+    "3": 515,
+    "4": 516,
+    "5": 517,
+    "6": 518,
+    "7": 519,
+    "8": 520,
+    "9": 521,
+}
 
 
 class LiveboxDriver(BaseBoxDriver):
@@ -48,6 +83,8 @@ class LiveboxDriver(BaseBoxDriver):
         self.context_id: str | None = None
         self._cookies: dict[str, str] = {}
         self._auth_lock = asyncio.Lock()
+        self._last_topology_ts: float = 0.0
+        self._cached_topology: dict[str, Any] = {}
 
     async def async_authenticate(self) -> None:
         """Create a SoftAtHome session context on /ws."""
@@ -194,19 +231,46 @@ class LiveboxDriver(BaseBoxDriver):
         except BoxDriverError:
             return {}
 
+    async def _probe_stb_status(self, ip: str) -> dict[str, Any]:
+        """Probe Orange TV decoder on port 8080 with short 2s timeout."""
+        try:
+            async with self._session.get(
+                f"http://{ip}:8080/remoteControl/cmd",
+                params={"operation": "10"},
+                timeout=aiohttp.ClientTimeout(total=2),
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    if isinstance(data, dict):
+                        return (data.get("result") or {}).get("data") or {}
+        except Exception:
+            pass
+        return {}
+
     async def async_fetch_snapshot(self) -> BoxSnapshot:
         """Fetch Livebox state across sysbus services and build BoxSnapshot."""
-        dev_res, wan_res, wifi_res, guest_res, hosts_res, calls_res, stats_res = (
-            await asyncio.gather(
-                self._ws_call("DeviceInfo", "get"),
-                self._optional_ws("NMC", "getWANStatus"),
-                self._optional_ws("NMC.Wifi", "get"),
-                self._optional_ws("NMC.Guest", "get"),
-                self._optional_ws("Hosts", "getDevices"),
-                self._optional_ws("VoiceService.VoiceApplication", "getCallList"),
-                self._optional_ws("HomeLan", "getWANCounters"),
+        now = time.monotonic()
+        need_topology = (now - self._last_topology_ts) >= 300.0
+        coros = [
+            self._ws_call("DeviceInfo", "get"),
+            self._optional_ws("NMC", "getWANStatus"),
+            self._optional_ws("NMC.Wifi", "get"),
+            self._optional_ws("NMC.Guest", "get"),
+            self._optional_ws("Hosts", "getDevices"),
+            self._optional_ws("VoiceService.VoiceApplication", "getCallList"),
+            self._optional_ws("HomeLan", "getWANCounters"),
+            self._optional_ws("Devices", "get", {"expression": "physical and !self and !voice"}),
+        ]
+        if need_topology:
+            coros.append(
+                self._optional_ws("TopologyDiagnostics", "buildTopology", {"SendXmlFile": False})
             )
-        )
+
+        results = await asyncio.gather(*coros)
+        dev_res, wan_res, wifi_res, guest_res, hosts_res, calls_res, stats_res, devices_res = results[:8]
+        if need_topology and len(results) > 8 and results[8]:
+            self._cached_topology = results[8]
+            self._last_topology_ts = now
 
         dev_st = dev_res.get("status") if isinstance(dev_res.get("status"), dict) else {}
         device = BoxDeviceInfo(
@@ -324,6 +388,104 @@ class LiveboxDriver(BaseBoxDriver):
                     )
                 )
 
+        # Repeaters & TV Decoders discovery
+        device_items: list[dict[str, Any]] = []
+        raw_devs = devices_res.get("status") if isinstance(devices_res, dict) else None
+        if isinstance(raw_devs, list):
+            device_items = [x for x in raw_devs if isinstance(x, dict)]
+        elif isinstance(raw_devs, dict):
+            device_items = [x for x in raw_devs.values() if isinstance(x, dict)]
+
+        merged_items = device_items if device_items else host_items
+        repeaters: list[WifiRepeater] = []
+        stb_candidates: list[dict[str, Any]] = []
+        seen_rep_macs: set[str] = set()
+        seen_stb_macs: set[str] = set()
+        clients_per_master: dict[str, int] = {}
+        for item in merged_items:
+            master = str(item.get("Master") or "").upper()
+            if master and item.get("Active"):
+                clients_per_master[master] = clients_per_master.get(master, 0) + 1
+
+        for item in merged_items:
+            mac = str(item.get("PhysAddress") or item.get("Key") or "").upper()
+            if not mac:
+                continue
+            tags_raw = item.get("Tags") or ""
+            tags_str = " ".join(tags_raw).lower() if isinstance(tags_raw, list) else str(tags_raw).lower()
+            name_str = str(item.get("Name") or item.get("HostName") or "").lower()
+            ptype = str(item.get("DeviceType") or item.get("ProductClass") or "").lower()
+            vendor = str(item.get("VendorClassID") or "").lower()
+            ip = str(item.get("IPAddress") or "") or None
+            itype = str(item.get("InterfaceType") or item.get("Layer2Interface") or "").lower()
+            active = bool(item.get("Active", False))
+
+            if any(k in tags_str or k in name_str or k in ptype for k in ("repeater", "extender", "répéteur", "repeteur")):
+                if mac not in seen_rep_macs:
+                    seen_rep_macs.add(mac)
+                    link_t: RepeaterLinkType = (
+                        "ethernet" if "eth" in itype else ("wifi" if ("802.11" in itype or "wifi" in itype or "wlan" in itype) else "unknown")
+                    )
+                    repeaters.append(
+                        WifiRepeater(
+                            id=mac.replace(":", "").lower(),
+                            name=str(item.get("Name") or item.get("HostName") or "Répéteur Wi-Fi Orange"),
+                            model=str(item.get("ProductClass") or item.get("DeviceType") or "Répéteur Wi-Fi Orange"),
+                            mac=mac,
+                            ipv4=ip,
+                            online=active,
+                            link_type=link_t,
+                            signal_dbm=safe_int(item.get("SignalStrength"), 0) or None,
+                            connected_clients=clients_per_master.get(mac),
+                            firmware_version=str(item.get("SoftwareVersion") or "") or None,
+                        )
+                    )
+            elif any(k in tags_str or k in ptype or k in name_str or k in vendor for k in ("stb", "decodeur", "décodeur", "tvuhd", "whd", "iwm")):
+                if mac not in seen_stb_macs:
+                    seen_stb_macs.add(mac)
+                    stb_candidates.append(item)
+
+        stb_probes = await asyncio.gather(
+            *[
+                self._probe_stb_status(str(c.get("IPAddress")))
+                if c.get("Active") and c.get("IPAddress")
+                else asyncio.sleep(0, result={})
+                for c in stb_candidates
+            ],
+            return_exceptions=True,
+        )
+        players: list[TvPlayer] = []
+        for c, probe in zip(stb_candidates, stb_probes):
+            mac = str(c.get("PhysAddress") or c.get("Key") or "").upper()
+            ip = str(c.get("IPAddress") or "") or None
+            active = bool(c.get("Active", False))
+            probe_dict = probe if isinstance(probe, dict) else {}
+            standby_flag = probe_dict.get("activeStandbyState")
+            if standby_flag == "0":
+                pstate: PlayerPowerState = "on"
+            elif standby_flag == "1":
+                pstate = "standby"
+            else:
+                pstate = "on" if (active and probe_dict) else ("off" if not active else "unknown")
+            osd = str(probe_dict.get("osdContext") or "") or None
+            media_id = str(probe_dict.get("playedMediaId") or "") or None
+            players.append(
+                TvPlayer(
+                    id=mac.replace(":", "").lower(),
+                    name=str(c.get("Name") or c.get("HostName") or "Décodeur TV Orange"),
+                    model=str(c.get("ProductClass") or c.get("DeviceType") or "Décodeur TV Orange"),
+                    mac=mac,
+                    ipv4=ip,
+                    online=active,
+                    power_state=pstate,
+                    current_app=osd,
+                    current_channel=media_id,
+                    supports_remote=bool(ip),
+                    supports_power_toggle=bool(ip),
+                    supports_volume=bool(ip),
+                )
+            )
+
         capabilities = BoxCapabilities(
             supports_wifi_toggle=True,
             supports_guest_wifi=bool(guest_st),
@@ -332,6 +494,10 @@ class LiveboxDriver(BaseBoxDriver):
             supports_wps=False,
             supports_call_log=isinstance(raw_calls, list),
             supports_temperature=False,
+            supports_repeaters=bool(repeaters),
+            supports_tv_players=bool(players),
+            supports_player_remote=any(p.supports_remote for p in players),
+            supports_repeater_reboot=False,
         )
 
         return BoxSnapshot(
@@ -341,6 +507,8 @@ class LiveboxDriver(BaseBoxDriver):
             wifi=wifi,
             hosts=hosts,
             calls=calls,
+            repeaters=repeaters,
+            players=players,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
@@ -354,3 +522,25 @@ class LiveboxDriver(BaseBoxDriver):
     async def async_reboot(self) -> None:
         """Trigger Livebox reboot."""
         await self._ws_call("NMC", "reboot", {"reason": "GUI_Reboot"})
+
+    async def async_send_player_command(
+        self, player: TvPlayer, command: RemoteCommand
+    ) -> None:
+        """Send HTTP remoteControl command on port 8080 to an Orange TV decoder."""
+        if not player.ipv4:
+            raise BoxUnsupportedActionError("IP address missing for Orange TV decoder")
+        key_code = _ORANGE_KEY_MAP.get(command)
+        if key_code is None:
+            raise BoxUnsupportedActionError(f"Unsupported Orange TV command: {command}")
+        try:
+            async with self._session.get(
+                f"http://{player.ipv4}:8080/remoteControl/cmd",
+                params={"operation": "01", "key": str(key_code), "mode": "0"},
+                timeout=aiohttp.ClientTimeout(total=3),
+            ) as resp:
+                if resp.status >= 400:
+                    raise BoxDriverError(f"Orange TV HTTP {resp.status}")
+        except BoxDriverError:
+            raise
+        except Exception as err:
+            raise classify_network_error(err, "Orange TV remote control failed") from err

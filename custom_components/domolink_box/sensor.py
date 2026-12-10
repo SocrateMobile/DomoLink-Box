@@ -13,14 +13,19 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory, UnitOfDataRate, UnitOfTemperature
-from homeassistant.core import HomeAssistant
+from homeassistant.const import (
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    EntityCategory,
+    UnitOfDataRate,
+    UnitOfTemperature,
+)
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import DomoLinkBoxCoordinator
-from .models import BoxSnapshot
+from .models import BoxSnapshot, WifiRepeater
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -102,6 +107,24 @@ SENSOR_DESCRIPTIONS: tuple[DomoLinkBoxSensorDescription, ...] = (
         exists_fn=lambda s: s.device.uptime_seconds > 0,
         value_fn=_uptime_timestamp,
     ),
+    DomoLinkBoxSensorDescription(
+        key="repeaters_online",
+        name="Répéteurs Wi-Fi en ligne",
+        icon="mdi:wifi-arrow-up-down",
+        state_class=SensorStateClass.MEASUREMENT,
+        exists_fn=lambda s: s.capabilities.supports_repeaters or bool(s.repeaters),
+        value_fn=lambda s: s.online_repeaters_count,
+        attrs_fn=lambda s: {"total_known": len(s.repeaters)},
+    ),
+    DomoLinkBoxSensorDescription(
+        key="players_online",
+        name="Players TV actifs",
+        icon="mdi:television-box",
+        state_class=SensorStateClass.MEASUREMENT,
+        exists_fn=lambda s: s.capabilities.supports_tv_players or bool(s.players),
+        value_fn=lambda s: s.online_players_count,
+        attrs_fn=lambda s: {"total_known": len(s.players)},
+    ),
 )
 
 
@@ -136,6 +159,47 @@ class DomoLinkBoxSensor(CoordinatorEntity[DomoLinkBoxCoordinator], SensorEntity)
         return self.entity_description.attrs_fn(snap)
 
 
+class DomoLinkBoxRepeaterSensor(
+    CoordinatorEntity[DomoLinkBoxCoordinator], SensorEntity
+):
+    """Metric sensor for a discovered Wi-Fi repeater sub-device."""
+
+    _attr_has_entity_name = True
+
+    def __init__(
+        self,
+        coordinator: DomoLinkBoxCoordinator,
+        repeater: WifiRepeater,
+        metric: str,
+    ) -> None:
+        super().__init__(coordinator)
+        self._repeater_id = repeater.id
+        self._metric = metric
+        self._attr_unique_id = f"{coordinator.unique_box_id}_rep_{repeater.id}_{metric}"
+        self._attr_device_info = coordinator.repeater_device_info(repeater)
+        if metric == "clients":
+            self._attr_name = "Appareils sur le répéteur"
+            self._attr_icon = "mdi:devices"
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+        else:
+            self._attr_name = "Signal backhaul"
+            self._attr_icon = "mdi:wifi-strength-3"
+            self._attr_device_class = SensorDeviceClass.SIGNAL_STRENGTH
+            self._attr_native_unit_of_measurement = SIGNAL_STRENGTH_DECIBELS_MILLIWATT
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def native_value(self) -> Any:
+        snap = self.coordinator.data
+        if snap is None:
+            return None
+        for r in snap.repeaters:
+            if r.id == self._repeater_id:
+                return r.connected_clients if self._metric == "clients" else r.signal_dbm
+        return None
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -144,9 +208,37 @@ async def async_setup_entry(
     """Set up DomoLink Box sensors."""
     coord: DomoLinkBoxCoordinator = hass.data[DOMAIN][entry.entry_id]
     snap = coord.data
-    entities = [
+    entities: list[SensorEntity] = [
         DomoLinkBoxSensor(coord, desc)
         for desc in SENSOR_DESCRIPTIONS
         if snap is not None and desc.exists_fn(snap)
     ]
     async_add_entities(entities)
+
+    if not coord.subdevices_enabled:
+        return
+
+    added_sub_keys: set[str] = set()
+
+    @callback
+    def _discover_repeater_sensors() -> None:
+        cur = coord.data
+        if cur is None:
+            return
+        new_entities: list[SensorEntity] = []
+        for rep in cur.repeaters:
+            if rep.connected_clients is not None:
+                k = f"{rep.id}_clients"
+                if k not in added_sub_keys:
+                    added_sub_keys.add(k)
+                    new_entities.append(DomoLinkBoxRepeaterSensor(coord, rep, "clients"))
+            if rep.signal_dbm is not None:
+                k = f"{rep.id}_signal"
+                if k not in added_sub_keys:
+                    added_sub_keys.add(k)
+                    new_entities.append(DomoLinkBoxRepeaterSensor(coord, rep, "signal"))
+        if new_entities:
+            async_add_entities(new_entities)
+
+    _discover_repeater_sensors()
+    entry.async_on_unload(coord.async_add_listener(_discover_repeater_sensors))

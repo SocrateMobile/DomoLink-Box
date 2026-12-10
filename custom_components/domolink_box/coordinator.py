@@ -12,6 +12,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
+    CONF_ENABLE_SUBDEVICES,
     CONF_ENABLE_TRACKERS,
     CONF_HOST,
     CONF_MODEL_NAME,
@@ -19,6 +20,7 @@ from .const import (
     CONF_SCAN_INTERVAL,
     CONF_SERIAL,
     CONF_TRACKED_MACS,
+    DEFAULT_ENABLE_SUBDEVICES,
     DEFAULT_ENABLE_TRACKERS,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
@@ -27,7 +29,7 @@ from .const import (
     SUPPORTED_OPERATORS,
 )
 from .drivers import BaseBoxDriver, BoxAuthError, BoxDriverError
-from .models import BoxSnapshot
+from .models import BoxSnapshot, TvPlayer, WifiRepeater
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -105,6 +107,34 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
     def trackers_enabled(self) -> bool:
         """Return True if LAN device_tracker creation is enabled in options."""
         return bool((self.entry.options or {}).get(CONF_ENABLE_TRACKERS, DEFAULT_ENABLE_TRACKERS))
+
+    @property
+    def subdevices_enabled(self) -> bool:
+        """Return True if Wi-Fi repeater & TV player sub-devices are enabled."""
+        return bool((self.entry.options or {}).get(CONF_ENABLE_SUBDEVICES, DEFAULT_ENABLE_SUBDEVICES))
+
+    def repeater_device_info(self, repeater: WifiRepeater) -> DeviceInfo:
+        """Return Home Assistant DeviceInfo for a discovered Wi-Fi repeater."""
+        op_label = SUPPORTED_OPERATORS.get(self.operator, "ISP Router")
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{self.unique_box_id}_rep_{repeater.id}")},
+            via_device=(DOMAIN, self.unique_box_id),
+            name=repeater.name,
+            manufacturer=op_label,
+            model=repeater.model,
+            sw_version=repeater.firmware_version or None,
+        )
+
+    def player_device_info(self, player: TvPlayer) -> DeviceInfo:
+        """Return Home Assistant DeviceInfo for a discovered TV player/decoder."""
+        op_label = SUPPORTED_OPERATORS.get(self.operator, "ISP Router")
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{self.unique_box_id}_stb_{player.id}")},
+            via_device=(DOMAIN, self.unique_box_id),
+            name=player.name,
+            manufacturer=op_label,
+            model=player.model,
+        )
 
     @property
     def tracked_macs(self) -> set[str]:

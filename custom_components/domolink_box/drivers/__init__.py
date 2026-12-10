@@ -10,6 +10,8 @@ from ..const import (
     CONF_API_VERSION,
     CONF_APP_ID,
     CONF_APP_TOKEN,
+    CONF_ENABLE_SUBDEVICES,
+    CONF_FREEBOX_REMOTE_CODE,
     CONF_HOST,
     CONF_OPERATOR,
     CONF_PASSWORD,
@@ -83,6 +85,7 @@ def create_box_driver(
             app_id=str(config.get(CONF_APP_ID) or FREEBOX_APP_ID),
             app_token=str(config.get(CONF_APP_TOKEN) or ""),
             api_version=str(config.get(CONF_API_VERSION) or "v11"),
+            remote_code=str(config.get(CONF_FREEBOX_REMOTE_CODE) or ""),
         )
 
     if operator == OP_LIVEBOX:

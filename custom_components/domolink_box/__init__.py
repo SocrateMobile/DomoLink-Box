@@ -23,11 +23,14 @@ from .const import (
     PLATFORMS,
     SERVICE_REBOOT,
     SERVICE_REFRESH,
+    SERVICE_SEND_PLAYER_COMMAND,
     SERVICE_SET_GUEST_WIFI,
     VERSION,
     WS_GET_CARD_DATA,
     WS_GET_SNAPSHOT,
+    WS_PLAYER_COMMAND,
     WS_REBOOT,
+    WS_REBOOT_REPEATER,
     WS_REFRESH_NOW,
     WS_SET_LED,
     WS_SET_WIFI,
@@ -249,12 +252,85 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
             refreshed += 1
         connection.send_result(msg["id"], {"refreshed": refreshed})
 
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_PLAYER_COMMAND,
+            vol.Optional("entry_id"): str,
+            vol.Required("player_id"): str,
+            vol.Required("command"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_player_command(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        player_id = str(msg["player_id"])
+        command: Any = str(msg["command"])
+        for _, coord in coords:
+            snap = coord.data
+            if snap is None:
+                continue
+            player = next((p for p in snap.players if p.id == player_id), None)
+            if player is not None:
+                try:
+                    await coord.driver.async_send_player_command(player, command)
+                    await coord.async_request_refresh()
+                except BoxDriverError as err:
+                    connection.send_error(msg["id"], "driver_error", str(err))
+                    return
+                connection.send_result(msg["id"], {"ok": True})
+                return
+        connection.send_error(msg["id"], "not_found", f"Player {player_id} not found")
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_REBOOT_REPEATER,
+            vol.Optional("entry_id"): str,
+            vol.Required("repeater_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_reboot_repeater(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        rep_id = str(msg["repeater_id"])
+        for _, coord in coords:
+            snap = coord.data
+            if snap is None:
+                continue
+            rep = next((r for r in snap.repeaters if r.id == rep_id), None)
+            if rep is not None:
+                try:
+                    await coord.driver.async_reboot_repeater(rep)
+                except BoxDriverError as err:
+                    connection.send_error(msg["id"], "driver_error", str(err))
+                    return
+                connection.send_result(msg["id"], {"rebooting": True})
+                return
+        connection.send_error(msg["id"], "not_found", f"Repeater {rep_id} not found")
+
     websocket_api.async_register_command(hass, ws_get_snapshot)
     websocket_api.async_register_command(hass, ws_get_card_data)
     websocket_api.async_register_command(hass, ws_set_wifi)
     websocket_api.async_register_command(hass, ws_set_led)
     websocket_api.async_register_command(hass, ws_reboot)
     websocket_api.async_register_command(hass, ws_refresh_now)
+    websocket_api.async_register_command(hass, ws_player_command)
+    websocket_api.async_register_command(hass, ws_reboot_repeater)
     domain_data["ws_registered"] = True
 
 
@@ -278,9 +354,25 @@ def _register_services(hass: HomeAssistant) -> None:
             await coord.driver.async_set_wifi(enabled=enabled, guest=True)
             await coord.async_request_refresh()
 
+    async def handle_send_player_command(call: ServiceCall) -> None:
+        player_id = str(call.data.get("player_id") or "")
+        command: Any = str(call.data.get("command") or "")
+        if not player_id or not command:
+            return
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            snap = coord.data
+            if snap is None:
+                continue
+            player = next((p for p in snap.players if p.id == player_id), None)
+            if player is not None:
+                await coord.driver.async_send_player_command(player, command)
+                await coord.async_request_refresh()
+                return
+
     hass.services.async_register(DOMAIN, SERVICE_REBOOT, handle_reboot)
     hass.services.async_register(DOMAIN, SERVICE_REFRESH, handle_refresh)
     hass.services.async_register(DOMAIN, SERVICE_SET_GUEST_WIFI, handle_guest_wifi)
+    hass.services.async_register(DOMAIN, SERVICE_SEND_PLAYER_COMMAND, handle_send_player_command)
     domain_data["services_registered"] = True
 
 
@@ -293,7 +385,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up DomoLink Box from a ConfigEntry."""
     hass.data.setdefault(DOMAIN, {})
     session = async_get_clientsession(hass, verify_ssl=False)
-    driver = create_box_driver(session, entry.data)
+    merged_config = {**(entry.data or {}), **(entry.options or {})}
+    driver = create_box_driver(session, merged_config)
 
     coordinator = DomoLinkBoxCoordinator(hass, entry, driver)
     await coordinator.async_config_entry_first_refresh()

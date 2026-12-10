@@ -8,7 +8,7 @@ from typing import Any
 
 import aiohttp
 
-from ..models import BoxSnapshot, OperatorType
+from ..models import BoxSnapshot, OperatorType, RemoteCommand, TvPlayer, WifiRepeater
 
 
 class BoxDriverError(Exception):
@@ -157,6 +157,20 @@ class BaseBoxDriver(ABC):
         """Enable or disable front-panel LEDs (when supported)."""
         raise BoxUnsupportedActionError(
             f"Front-panel LED control is not supported on {self.operator}"
+        )
+
+    async def async_send_player_command(
+        self, player: TvPlayer, command: RemoteCommand
+    ) -> None:
+        """Send a normalized remote control command to a discovered TV player."""
+        raise BoxUnsupportedActionError(
+            f"TV player remote control is not supported on {self.operator}"
+        )
+
+    async def async_reboot_repeater(self, repeater: WifiRepeater) -> None:
+        """Reboot a discovered Wi-Fi repeater (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"Wi-Fi repeater reboot is not supported on {self.operator}"
         )
 
     async def async_close(self) -> None:
