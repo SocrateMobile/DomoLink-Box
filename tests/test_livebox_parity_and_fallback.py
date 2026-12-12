@@ -76,6 +76,25 @@ def test_http_to_https_fallback_all_drivers() -> None:
     assert lb.port == 443
     assert lb.context_id == "ctx_443"
 
+    # Verify Livebox session cookie with '/' (e.g. 'aef696ac/sessid') is sent via Cookie header, not cookies=
+    seen_kwargs: list[dict[str, Any]] = []
+
+    class _CookieResp(FakeHttpResponse):
+        def __init__(self) -> None:
+            super().__init__(200, {"status": 0, "data": {"contextID": "ctx_cookie"}})
+            self.cookies = {"aef696ac/sessid": "tok_xyz"}
+
+    def cookie_handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeHttpResponse:
+        seen_kwargs.append(kwargs)
+        if kwargs.get("json", {}).get("method") == "createContext":
+            return _CookieResp()
+        return FakeHttpResponse(200, {"status": {"ModelName": "Livebox 6"}})
+
+    lb_cookie = LiveboxDriver(FakeClientSession(cookie_handler), host="192.168.1.1", port=80, use_https=False, password="pw")  # type: ignore[arg-type]
+    asyncio.run(lb_cookie._ws_call("DeviceInfo", "get"))
+    assert "cookies" not in seen_kwargs[-1]
+    assert seen_kwargs[-1]["headers"]["Cookie"] == "aef696ac/sessid=tok_xyz"
+
     # 2. FreeboxDriver
     def fbx_handler(method: str, url: str, kwargs: dict[str, Any]) -> FakeHttpResponse:
         if url.startswith("http://"):

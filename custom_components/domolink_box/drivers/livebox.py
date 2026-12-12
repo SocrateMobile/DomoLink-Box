@@ -91,8 +91,23 @@ class LiveboxDriver(BaseBoxDriver):
         self._last_topology_ts: float = 0.0
         self._cached_topology: dict[str, Any] = {}
 
+    def _store_response_cookies(self, resp: Any) -> None:
+        """Extract session cookies safely, including Livebox keys with '/' (e.g. '<ctx>/sessid')."""
+        cookies = getattr(resp, "cookies", None)
+        if cookies:
+            for k, morsel in cookies.items():
+                self._cookies[str(k)] = str(getattr(morsel, "value", morsel))
+        headers = getattr(resp, "headers", None)
+        if headers and hasattr(headers, "getall"):
+            for raw_cookie in headers.getall("Set-Cookie", []):
+                first_part = str(raw_cookie).split(";", 1)[0].strip()
+                if "=" in first_part:
+                    k, v = first_part.split("=", 1)
+                    self._cookies[k.strip()] = v.strip()
+
     async def _authenticate_once(self) -> None:
         """Attempt a single SoftAtHome createContext call against current (use_https, port)."""
+        self._cookies.clear()
         payload = {
             "service": "sah.Device.Information",
             "method": "createContext",
@@ -126,8 +141,7 @@ class LiveboxDriver(BaseBoxDriver):
                         or ""
                     )
                 else:
-                    for k, morsel in resp.cookies.items():
-                        self._cookies[k] = morsel.value
+                    self._store_response_cookies(resp)
                     data = await resp.json(content_type=None)
         except Exception as err:
             raise classify_network_error(err, "Livebox connection failed") from err
@@ -142,8 +156,7 @@ class LiveboxDriver(BaseBoxDriver):
                     ssl=False,
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as resp:
-                    for k, morsel in resp.cookies.items():
-                        self._cookies[k] = morsel.value
+                    self._store_response_cookies(resp)
                     data = await resp.json(content_type=None)
             except Exception as err:
                 raise classify_network_error(
@@ -213,6 +226,8 @@ class LiveboxDriver(BaseBoxDriver):
             "Authorization": f"X-Sah {self.context_id}",
             "Accept": "application/json",
         }
+        if self._cookies:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
         payload = {
             "service": service,
             "method": method,
@@ -223,7 +238,6 @@ class LiveboxDriver(BaseBoxDriver):
                 f"{self.base_url}/ws",
                 json=payload,
                 headers=headers,
-                cookies=self._cookies or None,
                 ssl=False,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
