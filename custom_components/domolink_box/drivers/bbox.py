@@ -95,66 +95,94 @@ class BboxDriver(BaseBoxDriver):
         self._authenticated = False
         self._auth_lock = asyncio.Lock()
 
+    async def _authenticate_once(self) -> None:
+        """Attempt a single Bbox login against current (use_https, port)."""
+        url = f"{self.base_url}/api/v1/login"
+        redirect_location: str = ""
+        try:
+            async with self._session.post(
+                url,
+                data={"password": self.password, "remember": "1"},
+                ssl=False,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                status = resp.status
+                headers = getattr(resp, "headers", None) or {}
+                if status in (301, 302, 307, 308):
+                    redirect_location = str(
+                        headers.get("Location") or headers.get("location") or ""
+                    )
+                else:
+                    for k, morsel in resp.cookies.items():
+                        self._cookies[k] = morsel.value
+        except Exception as err:
+            raise classify_network_error(err, "Bbox login failed") from err
+
+        if redirect_location:
+            parsed = urlparse(redirect_location)
+            target_host = parsed.hostname or redirect_location
+            try:
+                async with self._session.post(
+                    redirect_location,
+                    data={"password": self.password, "remember": "1"},
+                    ssl=False,
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as resp:
+                    status = resp.status
+                    for k, morsel in resp.cookies.items():
+                        self._cookies[k] = morsel.value
+            except Exception as err:
+                if is_dns_error(err):
+                    raise BoxDnsError(
+                        f"Bbox redirected to {target_host} ({redirect_location}), "
+                        f"but DNS resolution of {target_host} failed: {err}"
+                    ) from err
+                raise classify_network_error(
+                    err, f"Bbox redirected login ({redirect_location}) failed"
+                ) from err
+
+            if parsed.hostname:
+                self.host = parsed.hostname
+            if parsed.scheme in ("http", "https"):
+                self.use_https = parsed.scheme == "https"
+                self.port = parsed.port or (443 if self.use_https else 80)
+
+        if status not in (200, 204):
+            raise BoxAuthError(f"Bbox rejected admin password (HTTP {status})")
+        self._authenticated = True
+
     async def async_authenticate(self) -> None:
-        """Authenticate against POST /api/v1/login and capture BBOX_ID cookie."""
+        """Authenticate against POST /api/v1/login with HTTP/HTTPS fallback."""
         if not self.password:
             raise BoxAuthError("Bbox admin password is required")
 
         async with self._auth_lock:
-            url = f"{self.base_url}/api/v1/login"
-            redirect_location: str = ""
+            orig_https, orig_port = self.use_https, self.port
             try:
-                async with self._session.post(
-                    url,
-                    data={"password": self.password, "remember": "1"},
-                    ssl=False,
-                    allow_redirects=False,
-                    timeout=aiohttp.ClientTimeout(total=15),
-                ) as resp:
-                    status = resp.status
-                    headers = getattr(resp, "headers", None) or {}
-                    if status in (301, 302, 307, 308):
-                        redirect_location = str(
-                            headers.get("Location") or headers.get("location") or ""
-                        )
-                    else:
-                        for k, morsel in resp.cookies.items():
-                            self._cookies[k] = morsel.value
-            except Exception as err:
-                raise classify_network_error(err, "Bbox login failed") from err
-
-            if redirect_location:
-                parsed = urlparse(redirect_location)
-                target_host = parsed.hostname or redirect_location
-                try:
-                    async with self._session.post(
-                        redirect_location,
-                        data={"password": self.password, "remember": "1"},
-                        ssl=False,
-                        timeout=aiohttp.ClientTimeout(total=15),
-                    ) as resp:
-                        status = resp.status
-                        for k, morsel in resp.cookies.items():
-                            self._cookies[k] = morsel.value
-                except Exception as err:
-                    if is_dns_error(err):
-                        raise BoxDnsError(
-                            f"Bbox redirected to {target_host} ({redirect_location}), "
-                            f"but DNS resolution of {target_host} failed: {err}"
-                        ) from err
-                    raise classify_network_error(
-                        err, f"Bbox redirected login ({redirect_location}) failed"
-                    ) from err
-
-                if parsed.hostname:
-                    self.host = parsed.hostname
-                if parsed.scheme in ("http", "https"):
-                    self.use_https = parsed.scheme == "https"
-                    self.port = parsed.port or (443 if self.use_https else 80)
-
-            if status not in (200, 204):
-                raise BoxAuthError(f"Bbox rejected admin password (HTTP {status})")
-            self._authenticated = True
+                await self._authenticate_once()
+                return
+            except (BoxAuthError, BoxDnsError):
+                raise
+            except BoxDriverError as primary_err:
+                last_err: BoxDriverError = primary_err
+                for alt_https, alt_port in self._alternate_endpoints():
+                    self.use_https = alt_https
+                    self.port = alt_port
+                    try:
+                        await self._authenticate_once()
+                        return
+                    except BoxAuthError:
+                        raise
+                    except BoxDnsError:
+                        self.use_https = orig_https
+                        self.port = orig_port
+                        raise
+                    except BoxDriverError as err:
+                        last_err = err
+                self.use_https = orig_https
+                self.port = orig_port
+                raise last_err
 
     async def _api_request(
         self,
@@ -260,6 +288,14 @@ class BboxDriver(BaseBoxDriver):
         cpu_temp = safe_float(temp_val, -999.0)
         led_lum = safe_int(disp.get("luminosity"), -1) if disp else -1
 
+        reboot_reason = str(dev.get("rebootreason") or dev.get("lastrebootreason") or "").strip() or None
+        ra_raw = dev.get("remoteaccess")
+        remote_access_enabled: bool | None = None
+        if isinstance(ra_raw, dict) and "enable" in ra_raw:
+            remote_access_enabled = safe_int(ra_raw.get("enable")) == 1
+        elif isinstance(ra_raw, (bool, int)):
+            remote_access_enabled = bool(ra_raw)
+
         device = BoxDeviceInfo(
             operator=OP_BBOX,
             model_name=str(dev.get("modelname") or "Bouygues Bbox"),
@@ -268,6 +304,8 @@ class BboxDriver(BaseBoxDriver):
             uptime_seconds=safe_int(dev.get("uptime")),
             cpu_temp_c=round(cpu_temp, 1) if cpu_temp > -100 else None,
             led_enabled=(led_lum > 0) if led_lum >= 0 else None,
+            last_reboot_reason=reboot_reason,
+            remote_access_enabled=remote_access_enabled,
         )
 
         wan_ip = ((wan_ip_raw.get("wan") or {}).get("ip") or {})

@@ -17,6 +17,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import DomoLinkBoxCoordinator
+from .models import BoxSnapshot
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -24,6 +25,7 @@ class DomoLinkBoxButtonDescription(ButtonEntityDescription):
     """Describe a DomoLink Box button."""
 
     press_fn: Callable[[DomoLinkBoxCoordinator], Awaitable[None]]
+    exists_fn: Callable[[BoxSnapshot], bool] | None = None
 
 
 async def _do_reboot(coord: DomoLinkBoxCoordinator) -> None:
@@ -36,6 +38,15 @@ async def _do_refresh(coord: DomoLinkBoxCoordinator) -> None:
 
 async def _do_speedtest(coord: DomoLinkBoxCoordinator) -> None:
     await coord.async_run_speedtest()
+
+
+async def _do_ring_phone(coord: DomoLinkBoxCoordinator) -> None:
+    await coord.driver.async_ring_phone()
+
+
+async def _do_clear_calls(coord: DomoLinkBoxCoordinator) -> None:
+    await coord.driver.async_clear_calls()
+    await coord.async_request_refresh()
 
 
 BUTTON_DESCRIPTIONS: tuple[DomoLinkBoxButtonDescription, ...] = (
@@ -60,6 +71,22 @@ BUTTON_DESCRIPTIONS: tuple[DomoLinkBoxButtonDescription, ...] = (
         icon="mdi:speedometer",
         entity_category=EntityCategory.DIAGNOSTIC,
         press_fn=_do_speedtest,
+    ),
+    DomoLinkBoxButtonDescription(
+        key="ring_phone",
+        name="Faire Sonner le Téléphone",
+        icon="mdi:phone-ring",
+        entity_category=EntityCategory.CONFIG,
+        press_fn=_do_ring_phone,
+        exists_fn=lambda s: s.capabilities.supports_ring_phone,
+    ),
+    DomoLinkBoxButtonDescription(
+        key="clear_calls",
+        name="Effacer le Journal d'Appels",
+        icon="mdi:phone-remove",
+        entity_category=EntityCategory.CONFIG,
+        press_fn=_do_clear_calls,
+        exists_fn=lambda s: s.capabilities.supports_clear_calls,
     ),
 )
 
@@ -119,7 +146,14 @@ async def async_setup_entry(
 ) -> None:
     """Set up DomoLink Box buttons."""
     coord: DomoLinkBoxCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([DomoLinkBoxButton(coord, desc) for desc in BUTTON_DESCRIPTIONS])
+    snap = coord.data
+    async_add_entities(
+        [
+            DomoLinkBoxButton(coord, desc)
+            for desc in BUTTON_DESCRIPTIONS
+            if desc.exists_fn is None or (snap is not None and desc.exists_fn(snap))
+        ]
+    )
 
     if not coord.subdevices_enabled:
         return

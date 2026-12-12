@@ -58,6 +58,7 @@
           "scan_interval": "Intervalle de rafraîchissement (secondes)",
           "enable_subdevices": "Activer les sous-appareils (Répéteurs Wi-Fi & Players TV)",
           "show_sidebar_panel": "Afficher le panneau dans la barre latérale",
+          "enable_wan_access_switches": "Activer les interrupteurs d'accès Internet par appareil",
           "enable_trackers": "Activer le suivi de présence (device_tracker)",
           "tracked_macs": "Appareils LAN à suivre (adresses MAC)",
           "freebox_remote_code": "Code télécommande réseau Freebox (optionnel, 8 chiffres)",

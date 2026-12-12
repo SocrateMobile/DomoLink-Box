@@ -343,6 +343,10 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         port = int(self._draft.get(CONF_PORT) or 0)
         placeholders = {"host": host} if step_id == "freebox_link" else None
         try:
+            await driver.async_authenticate()
+            self._draft[CONF_HOST] = driver.host
+            self._draft[CONF_PORT] = driver.port
+            self._draft[CONF_USE_HTTPS] = driver.use_https
             snap = await driver.async_fetch_snapshot()
         except BoxAuthError as err:
             _LOGGER.warning(
@@ -404,6 +408,7 @@ class DomoLinkBoxOptionsFlow(config_entries.OptionsFlow):
         current_sched_target = str(opts.get(CONF_WIFI_SCHEDULE_TARGET, DEFAULT_WIFI_SCHEDULE_TARGET))
         current_sched_off_t = str(opts.get(CONF_WIFI_SCHEDULE_OFF_TIME, DEFAULT_WIFI_SCHEDULE_OFF_TIME))
         current_sched_on_t = str(opts.get(CONF_WIFI_SCHEDULE_ON_TIME, DEFAULT_WIFI_SCHEDULE_ON_TIME))
+        current_wan_switches = bool(opts.get("enable_wan_access_switches", False))
         is_freebox = str(self.config_entry.data.get(CONF_OPERATOR) or "") == OP_FREEBOX
 
         # Collect known LAN hosts from live coordinator if loaded
@@ -453,6 +458,7 @@ class DomoLinkBoxOptionsFlow(config_entries.OptionsFlow):
             ),
             vol.Required(CONF_WIFI_SCHEDULE_OFF_TIME, default=current_sched_off_t): str,
             vol.Required(CONF_WIFI_SCHEDULE_ON_TIME, default=current_sched_on_t): str,
+            vol.Optional("enable_wan_access_switches", default=current_wan_switches): bool,
         }
         if is_freebox:
             fields[vol.Optional(CONF_FREEBOX_REMOTE_CODE, default=current_remote_code)] = str

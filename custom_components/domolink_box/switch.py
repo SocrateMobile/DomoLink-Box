@@ -8,14 +8,18 @@ from typing import Any
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import (
+    CONF_ENABLE_WAN_ACCESS_SWITCHES,
+    DEFAULT_ENABLE_WAN_ACCESS_SWITCHES,
+    DOMAIN,
+)
 from .coordinator import DomoLinkBoxCoordinator
 from .drivers import BaseBoxDriver
-from .models import BoxSnapshot
+from .models import BoxSnapshot, LanHost
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -116,6 +120,42 @@ class DomoLinkBoxSidebarSwitch(
         await self.coordinator.async_set_sidebar_panel(False)
 
 
+class DomoLinkBoxHostWanSwitch(
+    CoordinatorEntity[DomoLinkBoxCoordinator], SwitchEntity
+):
+    """Switch controlling Internet (WAN) access for a specific LAN host."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: DomoLinkBoxCoordinator, host: LanHost) -> None:
+        super().__init__(coordinator)
+        self._mac = host.mac
+        mac_slug = host.mac.lower().replace(":", "")
+        self._attr_unique_id = f"{coordinator.unique_box_id}_wan_access_{mac_slug}"
+        self._attr_name = f"Accès Internet {host.hostname or host.mac}"
+        self._attr_icon = "mdi:web-check"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def is_on(self) -> bool | None:
+        snap = self.coordinator.data
+        if snap is None:
+            return None
+        host = next((h for h in snap.hosts if h.mac == self._mac), None)
+        if host is None:
+            return None
+        return not host.blocked
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.driver.async_set_host_blocked(self._mac, False)
+        await self.coordinator.async_request_refresh()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.driver.async_set_host_blocked(self._mac, True)
+        await self.coordinator.async_request_refresh()
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -131,3 +171,30 @@ async def async_setup_entry(
     ]
     entities.append(DomoLinkBoxSidebarSwitch(coord))
     async_add_entities(entities)
+
+    wan_switches_enabled = bool(
+        (entry.options or {}).get(
+            CONF_ENABLE_WAN_ACCESS_SWITCHES, DEFAULT_ENABLE_WAN_ACCESS_SWITCHES
+        )
+    )
+    if not wan_switches_enabled or snap is None or not snap.capabilities.supports_host_block:
+        return
+
+    added_macs: set[str] = set()
+
+    @callback
+    def _discover_host_switches() -> None:
+        cur = coord.data
+        if cur is None:
+            return
+        new_entities: list[SwitchEntity] = []
+        for host in cur.hosts:
+            if not host.mac or host.mac in added_macs:
+                continue
+            added_macs.add(host.mac)
+            new_entities.append(DomoLinkBoxHostWanSwitch(coord, host))
+        if new_entities:
+            async_add_entities(new_entities)
+
+    _discover_host_switches()
+    entry.async_on_unload(coord.async_add_listener(_discover_host_switches))

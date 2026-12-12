@@ -38,6 +38,7 @@ from ..models import (
 from .base import (
     BaseBoxDriver,
     BoxAuthError,
+    BoxDnsError,
     BoxDriverError,
     BoxUnsupportedActionError,
     classify_network_error,
@@ -113,14 +114,21 @@ class FreeboxDriver(BaseBoxDriver):
         return f"{self.base_url}/api/{self.api_version}/{clean}"
 
     @staticmethod
-    async def async_request_authorization(
+    def _static_alternate_endpoints(use_https: bool, port: int) -> list[tuple[bool, int]]:
+        if not use_https and port == 80:
+            return [(True, 443)]
+        if use_https and port == 443:
+            return [(False, 80)]
+        return [(not use_https, 443 if not use_https else 80)]
+
+    @staticmethod
+    async def _request_authorization_once(
         session: aiohttp.ClientSession,
         host: str,
-        port: int = 80,
-        use_https: bool = False,
-        api_version: str = "v11",
+        port: int,
+        use_https: bool,
+        api_version: str,
     ) -> tuple[str, int]:
-        """Start physical pairing on the Freebox LCD display; returns (app_token, track_id)."""
         scheme = "https" if use_https else "http"
         default_port = 443 if use_https else 80
         host_part = f"{host}:{port}" if port and port != default_port else host
@@ -153,7 +161,35 @@ class FreeboxDriver(BaseBoxDriver):
         return app_token, track_id
 
     @staticmethod
-    async def async_check_authorization(
+    async def async_request_authorization(
+        session: aiohttp.ClientSession,
+        host: str,
+        port: int = 80,
+        use_https: bool = False,
+        api_version: str = "v11",
+    ) -> tuple[str, int]:
+        """Start physical pairing on the Freebox LCD display; returns (app_token, track_id)."""
+        try:
+            return await FreeboxDriver._request_authorization_once(
+                session, host, port, use_https, api_version
+            )
+        except (BoxAuthError, BoxDnsError):
+            raise
+        except BoxDriverError as primary_err:
+            last_err: BoxDriverError = primary_err
+            for alt_https, alt_port in FreeboxDriver._static_alternate_endpoints(use_https, port):
+                try:
+                    return await FreeboxDriver._request_authorization_once(
+                        session, host, alt_port, alt_https, api_version
+                    )
+                except (BoxAuthError, BoxDnsError):
+                    raise
+                except BoxDriverError as err:
+                    last_err = err
+            raise last_err
+
+    @staticmethod
+    async def _check_authorization_once(
         session: aiohttp.ClientSession,
         host: str,
         port: int,
@@ -161,7 +197,6 @@ class FreeboxDriver(BaseBoxDriver):
         api_version: str,
         track_id: int,
     ) -> str:
-        """Check Freebox LCD authorization status: pending, granted, denied, timeout, unknown."""
         scheme = "https" if use_https else "http"
         default_port = 443 if use_https else 80
         host_part = f"{host}:{port}" if port and port != default_port else host
@@ -181,29 +216,86 @@ class FreeboxDriver(BaseBoxDriver):
             return "unknown"
         return str((data.get("result") or {}).get("status") or "unknown")
 
+    @staticmethod
+    async def async_check_authorization(
+        session: aiohttp.ClientSession,
+        host: str,
+        port: int,
+        use_https: bool,
+        api_version: str,
+        track_id: int,
+    ) -> str:
+        """Check Freebox LCD authorization status: pending, granted, denied, timeout, unknown."""
+        try:
+            return await FreeboxDriver._check_authorization_once(
+                session, host, port, use_https, api_version, track_id
+            )
+        except (BoxAuthError, BoxDnsError):
+            raise
+        except BoxDriverError as primary_err:
+            last_err: BoxDriverError = primary_err
+            for alt_https, alt_port in FreeboxDriver._static_alternate_endpoints(use_https, port):
+                try:
+                    return await FreeboxDriver._check_authorization_once(
+                        session, host, alt_port, alt_https, api_version, track_id
+                    )
+                except (BoxAuthError, BoxDnsError):
+                    raise
+                except BoxDriverError as err:
+                    last_err = err
+            raise last_err
+
+    async def _authenticate_once(self) -> None:
+        """Attempt a single Freebox OS HMAC-SHA1 login against current (use_https, port)."""
+        login_data = await self._raw_request("GET", "login/", require_auth=False)
+        challenge = str((login_data.get("result") or {}).get("challenge") or "")
+        if not challenge:
+            raise BoxAuthError("Freebox login did not provide a challenge")
+
+        password = compute_freebox_hmac(self.app_token, challenge)
+        sess_data = await self._raw_request(
+            "POST",
+            "login/session/",
+            json_body={"app_id": self.app_id, "password": password},
+            require_auth=False,
+        )
+        res = sess_data.get("result") or {}
+        token = str(res.get("session_token") or "")
+        if not token:
+            raise BoxAuthError("Freebox session_token missing in login response")
+        self.session_token = token
+
     async def async_authenticate(self) -> None:
-        """Open an authenticated Freebox OS session via HMAC-SHA1 challenge."""
+        """Open an authenticated Freebox OS session via HMAC-SHA1 challenge with HTTP/HTTPS fallback."""
         if not self.app_token:
             raise BoxAuthError("Missing Freebox app_token")
 
         async with self._auth_lock:
-            login_data = await self._raw_request("GET", "login/", require_auth=False)
-            challenge = str((login_data.get("result") or {}).get("challenge") or "")
-            if not challenge:
-                raise BoxAuthError("Freebox login did not provide a challenge")
-
-            password = compute_freebox_hmac(self.app_token, challenge)
-            sess_data = await self._raw_request(
-                "POST",
-                "login/session/",
-                json_body={"app_id": self.app_id, "password": password},
-                require_auth=False,
-            )
-            res = sess_data.get("result") or {}
-            token = str(res.get("session_token") or "")
-            if not token:
-                raise BoxAuthError("Freebox session_token missing in login response")
-            self.session_token = token
+            orig_https, orig_port = self.use_https, self.port
+            try:
+                await self._authenticate_once()
+                return
+            except (BoxAuthError, BoxDnsError):
+                raise
+            except BoxDriverError as primary_err:
+                last_err: BoxDriverError = primary_err
+                for alt_https, alt_port in self._alternate_endpoints():
+                    self.use_https = alt_https
+                    self.port = alt_port
+                    try:
+                        await self._authenticate_once()
+                        return
+                    except BoxAuthError:
+                        raise
+                    except BoxDnsError:
+                        self.use_https = orig_https
+                        self.port = orig_port
+                        raise
+                    except BoxDriverError as err:
+                        last_err = err
+                self.use_https = orig_https
+                self.port = orig_port
+                raise last_err
 
     async def _raw_request(
         self,
@@ -290,6 +382,7 @@ class FreeboxDriver(BaseBoxDriver):
             parental_raw,
             disks_raw,
             parts_raw,
+            conn_cfg,
         ) = await asyncio.gather(
             self._raw_request("GET", "connection/"),
             self._raw_request("GET", "system/"),
@@ -307,6 +400,7 @@ class FreeboxDriver(BaseBoxDriver):
             self._optional_get("parental/filter/"),
             self._optional_get("storage/disk/"),
             self._optional_get("storage/partition/"),
+            self._optional_get("connection/config/"),
         )
 
         conn = conn_resp.get("result") or {}
@@ -334,6 +428,13 @@ class FreeboxDriver(BaseBoxDriver):
         elif sys_info.get("fan_rpm") is not None:
             fan_rpm = safe_int(sys_info.get("fan_rpm"))
 
+        remote_access_enabled: bool | None = (
+            bool(conn_cfg.get("remote_access"))
+            if isinstance(conn_cfg, dict) and "remote_access" in conn_cfg
+            else None
+        )
+        reboot_reason = str(sys_info.get("boot_reason") or sys_info.get("reboot_reason") or "").strip() or None
+
         device = BoxDeviceInfo(
             operator=OP_FREEBOX,
             model_name=str(
@@ -346,6 +447,8 @@ class FreeboxDriver(BaseBoxDriver):
             uptime_seconds=safe_int(sys_info.get("uptime_val")),
             cpu_temp_c=cpu_temp,
             fan_rpm=fan_rpm,
+            last_reboot_reason=reboot_reason,
+            remote_access_enabled=remote_access_enabled,
         )
 
         # Freebox connection rate_down/rate_up are in bytes/sec -> convert to kbit/sec (* 8 / 1000)
@@ -839,6 +942,7 @@ class FreeboxDriver(BaseBoxDriver):
             supports_dhcp_write=isinstance(dhcp_raw, list),
             supports_storage=bool(disks),
             supports_host_rename_native=True,
+            supports_clear_calls=isinstance(call_logs, list),
         )
 
         return BoxSnapshot(
@@ -1022,3 +1126,7 @@ class FreeboxDriver(BaseBoxDriver):
     async def async_delete_nat_rule(self, rule_id: str) -> None:
         """Delete a NAT port forwarding rule on Freebox OS."""
         await self._raw_request("DELETE", f"fw/redir/{rule_id}")
+
+    async def async_clear_calls(self) -> None:
+        """Clear the Freebox call log."""
+        await self._raw_request("POST", "call/log/delete_all/")

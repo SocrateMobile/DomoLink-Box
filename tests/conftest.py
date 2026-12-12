@@ -272,6 +272,18 @@ def _install_ha_stubs_if_missing() -> None:
         IDLE="idle",
     )
 
+    cal = _mk_mod("homeassistant.components.calendar")
+    cal.CalendarEntity = object
+
+    @dataclass
+    class CalendarEvent:
+        start: Any
+        end: Any
+        summary: str
+        description: str | None = None
+
+    cal.CalendarEvent = CalendarEvent
+
 
 _install_ha_stubs_if_missing()
 

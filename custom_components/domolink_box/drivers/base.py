@@ -138,6 +138,14 @@ class BaseBoxDriver(ABC):
             return f"{scheme}://{self.host}:{self.port}"
         return f"{scheme}://{self.host}"
 
+    def _alternate_endpoints(self) -> list[tuple[bool, int]]:
+        """Return fallback (use_https, port) pairs for automatic HTTP/HTTPS retry."""
+        if not self.use_https and self.port == 80:
+            return [(True, 443)]
+        if self.use_https and self.port == 443:
+            return [(False, 80)]
+        return [(not self.use_https, 443 if not self.use_https else 80)]
+
     @abstractmethod
     async def async_authenticate(self) -> None:
         """Authenticate or refresh local router session."""
@@ -223,6 +231,18 @@ class BaseBoxDriver(ABC):
         """Delete a NAT port forwarding rule (when supported)."""
         raise BoxUnsupportedActionError(
             f"NAT rule deletion is not supported on {self.operator}"
+        )
+
+    async def async_ring_phone(self) -> None:
+        """Ring the DECT / landline phone (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"Phone ring is not supported on {self.operator}"
+        )
+
+    async def async_clear_calls(self) -> None:
+        """Clear the telephony call log (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"Call log clearing is not supported on {self.operator}"
         )
 
     async def async_close(self) -> None:

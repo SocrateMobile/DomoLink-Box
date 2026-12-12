@@ -11,6 +11,7 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntityDescription,
 )
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -67,6 +68,31 @@ BINARY_DESCRIPTIONS: tuple[DomoLinkBoxBinarySensorDescription, ...] = (
         icon="mdi:lan-pending",
         is_on_fn=lambda s: s.unknown_devices_count > 0,
         attrs_fn=lambda s: {"unknown_count": s.unknown_devices_count},
+    ),
+    DomoLinkBoxBinarySensorDescription(
+        key="missed_calls",
+        name="Appel Manqué",
+        icon="mdi:phone-missed",
+        exists_fn=lambda s: s.capabilities.supports_call_log,
+        is_on_fn=lambda s: any(c.direction == "missed" for c in s.calls),
+        attrs_fn=lambda s: {
+            "missed_calls": [
+                {
+                    "timestamp": c.timestamp_iso,
+                    "duration_seconds": c.duration_seconds,
+                }
+                for c in s.calls
+                if c.direction == "missed"
+            ]
+        },
+    ),
+    DomoLinkBoxBinarySensorDescription(
+        key="remote_access",
+        name="Accès Distant",
+        icon="mdi:remote-desktop",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        exists_fn=lambda s: s.device.remote_access_enabled is not None,
+        is_on_fn=lambda s: bool(s.device.remote_access_enabled),
     ),
 )
 

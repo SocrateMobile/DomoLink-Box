@@ -69,6 +69,8 @@ class BoxCapabilities:
     supports_dhcp_write: bool = False
     supports_storage: bool = False
     supports_host_rename_native: bool = False
+    supports_ring_phone: bool = False
+    supports_clear_calls: bool = False
 
 
 @dataclass(slots=True)
@@ -83,6 +85,9 @@ class BoxDeviceInfo:
     cpu_temp_c: float | None = None
     fan_rpm: int | None = None
     led_enabled: bool | None = None
+    last_reboot_reason: str | None = None
+    remote_access_enabled: bool | None = None
+    dyndns_status: dict[str, bool] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

@@ -32,6 +32,7 @@ from ..models import (
 from .base import (
     BaseBoxDriver,
     BoxAuthError,
+    BoxDnsError,
     BoxDriverError,
     BoxUnsupportedActionError,
     classify_network_error,
@@ -90,82 +91,110 @@ class LiveboxDriver(BaseBoxDriver):
         self._last_topology_ts: float = 0.0
         self._cached_topology: dict[str, Any] = {}
 
+    async def _authenticate_once(self) -> None:
+        """Attempt a single SoftAtHome createContext call against current (use_https, port)."""
+        payload = {
+            "service": "sah.Device.Information",
+            "method": "createContext",
+            "parameters": {
+                "applicationName": "so_sdkut",
+                "username": self.username,
+                "password": self.password,
+            },
+        }
+        headers = {
+            "Content-Type": "application/x-sah-ws-4-call+json",
+            "Authorization": "X-Sah-Login",
+            "Accept": "application/json",
+        }
+        redirect_location = ""
+        data: Any = None
+        try:
+            async with self._session.post(
+                f"{self.base_url}/ws",
+                json=payload,
+                headers=headers,
+                ssl=False,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                if resp.status in (301, 302, 307, 308):
+                    resp_headers = getattr(resp, "headers", None) or {}
+                    redirect_location = str(
+                        resp_headers.get("Location")
+                        or resp_headers.get("location")
+                        or ""
+                    )
+                else:
+                    for k, morsel in resp.cookies.items():
+                        self._cookies[k] = morsel.value
+                    data = await resp.json(content_type=None)
+        except Exception as err:
+            raise classify_network_error(err, "Livebox connection failed") from err
+
+        if redirect_location:
+            parsed = urlparse(redirect_location)
+            try:
+                async with self._session.post(
+                    redirect_location,
+                    json=payload,
+                    headers=headers,
+                    ssl=False,
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as resp:
+                    for k, morsel in resp.cookies.items():
+                        self._cookies[k] = morsel.value
+                    data = await resp.json(content_type=None)
+            except Exception as err:
+                raise classify_network_error(
+                    err, f"Livebox redirected connection ({redirect_location}) failed"
+                ) from err
+
+            if parsed.hostname:
+                self.host = parsed.hostname
+            if parsed.scheme in ("http", "https"):
+                self.use_https = parsed.scheme == "https"
+                self.port = parsed.port or (443 if self.use_https else 80)
+
+        if not isinstance(data, dict):
+            raise BoxDriverError("Invalid JSON from Livebox createContext")
+
+        ctx = str((data.get("data") or {}).get("contextID") or "")
+        if not ctx:
+            raise BoxAuthError("Livebox authentication rejected (invalid admin password)")
+        self.context_id = ctx
+
     async def async_authenticate(self) -> None:
-        """Create a SoftAtHome session context on /ws."""
+        """Create a SoftAtHome session context on /ws with HTTP/HTTPS fallback."""
         if not self.password:
             raise BoxAuthError("Livebox admin password is required")
 
         async with self._auth_lock:
-            payload = {
-                "service": "sah.Device.Information",
-                "method": "createContext",
-                "parameters": {
-                    "applicationName": "so_sdkut",
-                    "username": self.username,
-                    "password": self.password,
-                },
-            }
-            headers = {
-                "Content-Type": "application/x-sah-ws-4-call+json",
-                "Authorization": "X-Sah-Login",
-                "Accept": "application/json",
-            }
-            redirect_location = ""
-            data: Any = None
+            orig_https, orig_port = self.use_https, self.port
             try:
-                async with self._session.post(
-                    f"{self.base_url}/ws",
-                    json=payload,
-                    headers=headers,
-                    ssl=False,
-                    allow_redirects=False,
-                    timeout=aiohttp.ClientTimeout(total=15),
-                ) as resp:
-                    if resp.status in (301, 302, 307, 308):
-                        resp_headers = getattr(resp, "headers", None) or {}
-                        redirect_location = str(
-                            resp_headers.get("Location")
-                            or resp_headers.get("location")
-                            or ""
-                        )
-                    else:
-                        for k, morsel in resp.cookies.items():
-                            self._cookies[k] = morsel.value
-                        data = await resp.json(content_type=None)
-            except Exception as err:
-                raise classify_network_error(err, "Livebox connection failed") from err
-
-            if redirect_location:
-                parsed = urlparse(redirect_location)
-                try:
-                    async with self._session.post(
-                        redirect_location,
-                        json=payload,
-                        headers=headers,
-                        ssl=False,
-                        timeout=aiohttp.ClientTimeout(total=15),
-                    ) as resp:
-                        for k, morsel in resp.cookies.items():
-                            self._cookies[k] = morsel.value
-                        data = await resp.json(content_type=None)
-                except Exception as err:
-                    raise classify_network_error(
-                        err, f"Livebox redirected connection ({redirect_location}) failed"
-                    ) from err
-
-                if parsed.hostname:
-                    self.host = parsed.hostname
-                if parsed.scheme in ("http", "https"):
-                    self.use_https = parsed.scheme == "https"
-                    self.port = parsed.port or (443 if self.use_https else 80)
-
-            if not isinstance(data, dict):
-                raise BoxDriverError("Invalid JSON from Livebox createContext")
-
-            ctx = str((data.get("data") or {}).get("contextID") or "")
-            if not ctx:
-                raise BoxAuthError("Livebox authentication rejected (invalid admin password)")
-            self.context_id = ctx
+                await self._authenticate_once()
+                return
+            except (BoxAuthError, BoxDnsError):
+                raise
+            except BoxDriverError as primary_err:
+                last_err: BoxDriverError = primary_err
+                for alt_https, alt_port in self._alternate_endpoints():
+                    self.use_https = alt_https
+                    self.port = alt_port
+                    try:
+                        await self._authenticate_once()
+                        return
+                    except BoxAuthError:
+                        raise
+                    except BoxDnsError:
+                        self.use_https = orig_https
+                        self.port = orig_port
+                        raise
+                    except BoxDriverError as err:
+                        last_err = err
+                self.use_https = orig_https
+                self.port = orig_port
+                raise last_err
 
     async def _ws_call(
         self,
@@ -268,6 +297,10 @@ class LiveboxDriver(BaseBoxDriver):
             self._optional_ws("Firewall", "getPortForwarding"),
             self._optional_ws("DHCPv4.Server.Pool.default", "getStaticLeases"),
             self._optional_ws("StorageService", "getPhysicalMediums"),
+            self._optional_ws("NMC.Optical", "get"),
+            self._optional_ws("NMC", "getRebootReason"),
+            self._optional_ws("RemoteAccess", "get"),
+            self._optional_ws("DynDNS", "getHosts"),
         ]
         if need_topology:
             coros.append(
@@ -288,12 +321,102 @@ class LiveboxDriver(BaseBoxDriver):
             nat_res,
             dhcp_res,
             storage_res,
-        ) = results[:12]
-        if need_topology and len(results) > 12 and results[12]:
-            self._cached_topology = results[12]
+            optical_res,
+            reboot_res,
+            remote_res,
+            dyndns_res,
+        ) = results[:16]
+        if need_topology and len(results) > 16 and results[16]:
+            self._cached_topology = results[16]
             self._last_topology_ts = now
 
         dev_st = dev_res.get("status") if isinstance(dev_res.get("status"), dict) else {}
+
+        raw_rb = reboot_res.get("status") if isinstance(reboot_res, dict) else None
+        if raw_rb is None and isinstance(reboot_res, dict):
+            raw_rb = reboot_res.get("data")
+        if isinstance(raw_rb, dict):
+            rb_val = raw_rb.get("reason") or raw_rb.get("RebootReason") or raw_rb.get("Reason")
+        elif isinstance(raw_rb, str):
+            rb_val = raw_rb
+        else:
+            rb_val = dev_st.get("RebootReason") or dev_st.get("LastRebootReason")
+        last_reboot_reason = str(rb_val).strip() if rb_val else None
+
+        ra_st = (
+            remote_res.get("status")
+            if isinstance(remote_res, dict) and isinstance(remote_res.get("status"), dict)
+            else (
+                remote_res.get("data")
+                if isinstance(remote_res, dict) and isinstance(remote_res.get("data"), dict)
+                else {}
+            )
+        )
+        remote_access_enabled: bool | None = None
+        if "Enable" in ra_st or "enable" in ra_st:
+            remote_access_enabled = bool(ra_st["Enable"] if "Enable" in ra_st else ra_st["enable"])
+
+        dyndns_status: dict[str, bool] = {}
+        raw_ddns = dyndns_res.get("status") if isinstance(dyndns_res, dict) else None
+        if isinstance(raw_ddns, list):
+            for idx, item in enumerate(raw_ddns):
+                if not isinstance(item, dict):
+                    continue
+                host_k = str(
+                    item.get("hostname")
+                    or item.get("Hostname")
+                    or item.get("name")
+                    or item.get("Name")
+                    or item.get("id")
+                    or f"host_{idx}"
+                )
+                st_val = item.get("status") if "status" in item else item.get("Status")
+                if isinstance(st_val, str):
+                    dyndns_status[host_k] = st_val.strip().lower() in (
+                        "updated",
+                        "ok",
+                        "up",
+                        "active",
+                        "success",
+                        "noerror",
+                        "good",
+                    )
+                elif st_val is not None:
+                    dyndns_status[host_k] = bool(st_val)
+                else:
+                    dyndns_status[host_k] = bool(
+                        item.get("enable") if "enable" in item else item.get("Enable", False)
+                    )
+        elif isinstance(raw_ddns, dict):
+            for k, item in raw_ddns.items():
+                if isinstance(item, dict):
+                    host_k = str(
+                        item.get("hostname")
+                        or item.get("Hostname")
+                        or item.get("name")
+                        or item.get("Name")
+                        or k
+                    )
+                    st_val = item.get("status") if "status" in item else item.get("Status")
+                    if isinstance(st_val, str):
+                        dyndns_status[host_k] = st_val.strip().lower() in (
+                            "updated",
+                            "ok",
+                            "up",
+                            "active",
+                            "success",
+                            "noerror",
+                            "good",
+                        )
+                    elif st_val is not None:
+                        dyndns_status[host_k] = bool(st_val)
+                    else:
+                        dyndns_status[host_k] = bool(
+                            item.get("enable") if "enable" in item else item.get("Enable", False)
+                        )
+                elif isinstance(item, bool):
+                    dyndns_status[str(k)] = item
+
         device = BoxDeviceInfo(
             operator=OP_LIVEBOX,
             model_name=str(
@@ -304,6 +427,9 @@ class LiveboxDriver(BaseBoxDriver):
             firmware_version=str(dev_st.get("SoftwareVersion") or ""),
             serial_or_uid=str(dev_st.get("SerialNumber") or "livebox"),
             uptime_seconds=safe_int(dev_st.get("UpTime")),
+            last_reboot_reason=last_reboot_reason,
+            remote_access_enabled=remote_access_enabled,
+            dyndns_status=dyndns_status,
         )
 
         wan_data = wan_res.get("data") if isinstance(wan_res.get("data"), dict) else {}
@@ -522,17 +648,72 @@ class LiveboxDriver(BaseBoxDriver):
 
         line_diag = LineDiagnostics()
         gpon_st = (gpon_res.get("status") if isinstance(gpon_res, dict) else {}) or {}
-        if isinstance(gpon_st, dict):
-            veip = gpon_st.get("veip0") if isinstance(gpon_st.get("veip0"), dict) else gpon_st
-            if isinstance(veip, dict):
-                if veip.get("SignalRxPower") is not None:
-                    rx_v = safe_float(veip.get("SignalRxPower"), -99999.0)
-                    if rx_v > -90000:
-                        line_diag.sfp_rx_power_dbm = round(rx_v / 1000.0 if abs(rx_v) > 100 else rx_v, 2)
-                if veip.get("SignalTxPower") is not None:
-                    tx_v = safe_float(veip.get("SignalTxPower"), -99999.0)
-                    if tx_v > -90000:
-                        line_diag.sfp_tx_power_dbm = round(tx_v / 1000.0 if abs(tx_v) > 100 else tx_v, 2)
+        veip = (
+            gpon_st.get("veip0")
+            if isinstance(gpon_st, dict) and isinstance(gpon_st.get("veip0"), dict)
+            else (gpon_st if isinstance(gpon_st, dict) else {})
+        )
+        optical_st = (
+            optical_res.get("status")
+            if isinstance(optical_res, dict) and isinstance(optical_res.get("status"), dict)
+            else (
+                optical_res.get("data")
+                if isinstance(optical_res, dict) and isinstance(optical_res.get("data"), dict)
+                else {}
+            )
+        )
+        rx_raw = (
+            veip.get("SignalRxPower")
+            if veip.get("SignalRxPower") is not None
+            else (
+                optical_st.get("RxPower")
+                if optical_st.get("RxPower") is not None
+                else optical_st.get("SignalRxPower")
+            )
+        )
+        if rx_raw is not None:
+            rx_v = safe_float(rx_raw, -99999.0)
+            if rx_v > -90000:
+                line_diag.sfp_rx_power_dbm = round(rx_v / 1000.0 if abs(rx_v) > 100 else rx_v, 2)
+
+        tx_raw = (
+            veip.get("SignalTxPower")
+            if veip.get("SignalTxPower") is not None
+            else (
+                optical_st.get("TxPower")
+                if optical_st.get("TxPower") is not None
+                else optical_st.get("SignalTxPower")
+            )
+        )
+        if tx_raw is not None:
+            tx_v = safe_float(tx_raw, -99999.0)
+            if tx_v > -90000:
+                line_diag.sfp_tx_power_dbm = round(tx_v / 1000.0 if abs(tx_v) > 100 else tx_v, 2)
+
+        temp_raw = (
+            optical_st.get("Temperature")
+            if optical_st.get("Temperature") is not None
+            else veip.get("Temperature")
+        )
+        if temp_raw is not None:
+            t_v = safe_float(temp_raw, -999.0)
+            if t_v > 1500:
+                t_v = t_v / 1000.0
+            elif t_v > 200:
+                t_v = t_v / 10.0
+            if -50 < t_v <= 200:
+                line_diag.sfp_temp_c = round(t_v, 1)
+
+        if optical_st.get("VendorName"):
+            line_diag.sfp_vendor = str(optical_st["VendorName"])
+        if optical_st.get("ModelName"):
+            line_diag.sfp_model = str(optical_st["ModelName"])
+        if optical_st.get("Presence") is not None or optical_st.get("SfpPresent") is not None:
+            line_diag.sfp_present = bool(
+                optical_st["Presence"] if "Presence" in optical_st else optical_st["SfpPresent"]
+            )
+        elif line_diag.sfp_rx_power_dbm is not None or line_diag.sfp_tx_power_dbm is not None:
+            line_diag.sfp_present = True
 
         nat_rules: list[PortForwardRule] = []
         raw_nat = nat_res.get("status") if isinstance(nat_res, dict) else None
@@ -603,6 +784,8 @@ class LiveboxDriver(BaseBoxDriver):
             supports_nat_write=True,
             supports_storage=bool(disks),
             supports_host_rename_native=True,
+            supports_ring_phone=True,
+            supports_clear_calls=True,
         )
 
         return BoxSnapshot(
@@ -726,3 +909,11 @@ class LiveboxDriver(BaseBoxDriver):
             "deletePortForwarding",
             {"id": rule_id, "origin": "webui"},
         )
+
+    async def async_ring_phone(self) -> None:
+        """Ring the DECT / landline phone via Livebox VoiceService."""
+        await self._ws_call("VoiceService.VoiceApplication", "ring")
+
+    async def async_clear_calls(self) -> None:
+        """Clear the Livebox telephony call log."""
+        await self._ws_call("VoiceService.VoiceApplication", "clearCallList")

@@ -32,6 +32,7 @@ from ..models import (
 from .base import (
     BaseBoxDriver,
     BoxAuthError,
+    BoxDnsError,
     BoxDriverError,
     BoxUnsupportedActionError,
     classify_network_error,
@@ -197,32 +198,60 @@ class SfrBoxDriver(BaseBoxDriver):
 
         return root
 
+    async def _authenticate_once(self) -> None:
+        """Attempt a single SFR Box HMAC-SHA256 login against current (use_https, port)."""
+        tok_root = await self._xml_call("auth.getToken", require_auth=False)
+        auth_el = tok_root.find("auth")
+        if auth_el is None or not auth_el.attrib.get("token"):
+            raise BoxAuthError("SFR Box auth.getToken returned no token")
+
+        raw_token = auth_el.attrib["token"]
+        auth_method = auth_el.attrib.get("method", "all")
+        if auth_method == "button":
+            raise BoxAuthError(
+                "SFR Box is set to physical button-only auth; enable password authentication in router settings"
+            )
+
+        digest = compute_sfr_auth_hash(raw_token, self.username, self.password, auth_method)
+        chk_root = await self._xml_call(
+            "auth.checkToken",
+            params={"token": raw_token, "hash": digest},
+            require_auth=False,
+        )
+        chk_el = chk_root.find("auth")
+        self.token = (chk_el.attrib.get("token") if chk_el is not None else None) or raw_token
+
     async def async_authenticate(self) -> None:
-        """Obtain and validate an SFR Box session token via HMAC-SHA256."""
+        """Obtain and validate an SFR Box session token via HMAC-SHA256 with HTTP/HTTPS fallback."""
         if not self.password:
             raise BoxAuthError("SFR Box admin password is required")
 
         async with self._auth_lock:
-            tok_root = await self._xml_call("auth.getToken", require_auth=False)
-            auth_el = tok_root.find("auth")
-            if auth_el is None or not auth_el.attrib.get("token"):
-                raise BoxAuthError("SFR Box auth.getToken returned no token")
-
-            raw_token = auth_el.attrib["token"]
-            auth_method = auth_el.attrib.get("method", "all")
-            if auth_method == "button":
-                raise BoxAuthError(
-                    "SFR Box is set to physical button-only auth; enable password authentication in router settings"
-                )
-
-            digest = compute_sfr_auth_hash(raw_token, self.username, self.password, auth_method)
-            chk_root = await self._xml_call(
-                "auth.checkToken",
-                params={"token": raw_token, "hash": digest},
-                require_auth=False,
-            )
-            chk_el = chk_root.find("auth")
-            self.token = (chk_el.attrib.get("token") if chk_el is not None else None) or raw_token
+            orig_https, orig_port = self.use_https, self.port
+            try:
+                await self._authenticate_once()
+                return
+            except (BoxAuthError, BoxDnsError):
+                raise
+            except BoxDriverError as primary_err:
+                last_err: BoxDriverError = primary_err
+                for alt_https, alt_port in self._alternate_endpoints():
+                    self.use_https = alt_https
+                    self.port = alt_port
+                    try:
+                        await self._authenticate_once()
+                        return
+                    except BoxAuthError:
+                        raise
+                    except BoxDnsError:
+                        self.use_https = orig_https
+                        self.port = orig_port
+                        raise
+                    except BoxDriverError as err:
+                        last_err = err
+                self.use_https = orig_https
+                self.port = orig_port
+                raise last_err
 
     async def _optional_xml(self, api_method: str, *, require_auth: bool = False) -> ET.Element | None:
         try:
@@ -274,6 +303,7 @@ class SfrBoxDriver(BaseBoxDriver):
             cpu_temp = None
 
         prod = str(sys_attr.get("product_id") or "SFR Box")
+        reboot_reason = str(sys_attr.get("reboot_reason") or "").strip() or None
         device = BoxDeviceInfo(
             operator=OP_SFR,
             model_name=prod if prod.lower().startswith("sfr") else f"SFR Box ({prod})",
@@ -281,6 +311,7 @@ class SfrBoxDriver(BaseBoxDriver):
             serial_or_uid=str(sys_attr.get("mac_addr") or "sfr"),
             uptime_seconds=safe_int(sys_attr.get("uptime")),
             cpu_temp_c=cpu_temp,
+            last_reboot_reason=reboot_reason,
         )
 
         wan_el = wan_root.find("wan")
