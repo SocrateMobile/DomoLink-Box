@@ -605,7 +605,15 @@ class DomoLinkBoxPanel extends HTMLElement {
         <div class="card" style="margin-top:16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
           <div>
             <strong>Contrôles Rapides</strong>
-            <div class="sub">Firmware ${_escapeHtml(dev.firmware_version || "—")} • Série ${_escapeHtml(dev.serial_or_uid || "—")}</div>
+            <div class="sub">Firmware ${_escapeHtml(dev.firmware_version || "—")} • Série ${_escapeHtml(dev.serial_or_uid || "—")}${
+              dev.remote_access_enabled !== null && dev.remote_access_enabled !== undefined
+                ? ` • Accès distant : <strong style="color:${dev.remote_access_enabled ? "#f59e0b" : "#34d399"}">${dev.remote_access_enabled ? "Actif" : "Désactivé"}</strong>`
+                : ""
+            }${
+              dev.last_reboot_reason
+                ? ` • Dernier reboot : <strong style="color:#e6edf3">${_escapeHtml(dev.last_reboot_reason)}</strong>`
+                : ""
+            }</div>
           </div>
           <div class="actions">
             ${
@@ -774,7 +782,21 @@ class DomoLinkBoxPanel extends HTMLElement {
     } else if (this._activeTab === "calls") {
       tabContent = `
         <div class="card">
-          <strong>Journal Téléphonie Fixe</strong>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+            <strong>Journal Téléphonie Fixe</strong>
+            <div class="actions">
+              ${
+                caps.supports_ring_phone
+                  ? `<button id="btn-ring-phone" ${this._busy ? "disabled" : ""}>🔔 Faire sonner</button>`
+                  : ""
+              }
+              ${
+                caps.supports_clear_calls
+                  ? `<button class="danger" id="btn-clear-calls" ${this._busy ? "disabled" : ""}>🗑 Effacer les appels</button>`
+                  : ""
+              }
+            </div>
+          </div>
           <table>
             <thead><tr><th>Type</th><th>Numéro / Contact</th><th>Date</th><th>Durée</th></tr></thead>
             <tbody>
@@ -1385,6 +1407,24 @@ class DomoLinkBoxPanel extends HTMLElement {
         this._callAdminWs(
           { type: "domolink_box/run_speedtest", entry_id: box.entry_id },
           "Test de latence et débit WAN terminé"
+        );
+    }
+
+    const btnRingPhone = sr.getElementById("btn-ring-phone");
+    if (btnRingPhone) {
+      btnRingPhone.onclick = () =>
+        this._callAdminWs(
+          { type: "domolink_box/ring_phone", entry_id: box.entry_id },
+          "Sonnerie téléphone déclenchée"
+        );
+    }
+
+    const btnClearCalls = sr.getElementById("btn-clear-calls");
+    if (btnClearCalls) {
+      btnClearCalls.onclick = () =>
+        this._callAdminWs(
+          { type: "domolink_box/clear_calls", entry_id: box.entry_id },
+          "Journal d'appels effacé"
         );
     }
 

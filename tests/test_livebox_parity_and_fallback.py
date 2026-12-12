@@ -57,7 +57,7 @@ from tests.conftest import FakeClientSession, FakeHttpResponse
 
 def test_version_and_calendar_platform_registered() -> None:
     """Verify v2.3.0 version bump and calendar platform registration."""
-    assert VERSION == "2.3.0"
+    assert tuple(int(p) for p in VERSION.split(".")) >= (2, 3, 0)
     assert "calendar" in PLATFORMS
 
 

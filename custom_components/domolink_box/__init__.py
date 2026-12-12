@@ -606,6 +606,55 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
             return
         connection.send_result(msg["id"], {"ok": True})
 
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): f"{DOMAIN}/ring_phone",
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_ring_phone(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _find_target_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured DomoLink Box entry")
+            return
+        try:
+            await coords[0][1].driver.async_ring_phone()
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): f"{DOMAIN}/clear_calls",
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_clear_calls(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _find_target_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured DomoLink Box entry")
+            return
+        try:
+            await coords[0][1].driver.async_clear_calls()
+            await coords[0][1].async_request_refresh()
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
     websocket_api.async_register_command(hass, ws_get_snapshot)
     websocket_api.async_register_command(hass, ws_get_card_data)
     websocket_api.async_register_command(hass, ws_set_wifi)
@@ -623,6 +672,8 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_add_nat_rule)
     websocket_api.async_register_command(hass, ws_delete_nat_rule)
     websocket_api.async_register_command(hass, ws_delete_static_lease)
+    websocket_api.async_register_command(hass, ws_ring_phone)
+    websocket_api.async_register_command(hass, ws_clear_calls)
     domain_data["ws_registered"] = True
 
 
