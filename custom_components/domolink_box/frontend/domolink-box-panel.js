@@ -355,6 +355,14 @@ class DomoLinkBoxPanel extends HTMLElement {
     }
   }
 
+  set narrow(narrow) {
+    const val = Boolean(narrow);
+    if (this._narrow !== val) {
+      this._narrow = val;
+      if (this._hass) this._render();
+    }
+  }
+
   async _fetchSnapshot(force = false) {
     if (!this._hass || !this._hass.callWS) return;
     if (!force && (this._searchFocused || this._aliasModal || this._showNatForm || this._showRebootConfirm)) {
@@ -463,6 +471,24 @@ class DomoLinkBoxPanel extends HTMLElement {
         .kpi-val { font-size: 26px; font-weight: 700; margin-top: 6px; color: #f0f6fc; }
         .kpi-meta { font-size: 12px; color: #8b949e; margin-top: 6px; }
         .pill-ok { color: #34d399; font-weight: 600; }
+        .menu-btn {
+          display: none; align-items: center; justify-content: center;
+          width: 40px; height: 40px; padding: 0; font-size: 20px; line-height: 1;
+          border-radius: 10px; flex-shrink: 0;
+        }
+        .menu-btn.force-show { display: inline-flex; }
+        @media (max-width: 870px) {
+          .menu-btn { display: inline-flex; }
+        }
+        @media (max-width: 640px) {
+          .wrap { padding: 12px 12px 44px; }
+          .topbar { padding: 12px 14px; gap: 10px; }
+          .brand { gap: 10px; }
+          h1 { font-size: 17px; }
+          .tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 4px; }
+          .tabs .tab { white-space: nowrap; flex-shrink: 0; }
+          .card { padding: 14px; overflow-x: auto; }
+        }
         .pill-ko { color: #f87171; font-weight: 600; }
         table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 12px; }
         th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
@@ -1021,12 +1047,15 @@ class DomoLinkBoxPanel extends HTMLElement {
     this.shadowRoot.innerHTML = `${styles}
       <div class="wrap">
         <div class="topbar">
-          <div class="brand clickable-card" id="btn-open-box-modal" style="padding:4px 8px;border-radius:10px;" title="Cliquer pour voir les appareils connectés directement à la box">
-            ${renderHardwareSvg("box", dev.operator, dev.model_name, theme.accent, 46)}
-            <span class="badge-op">${_escapeHtml(theme.badge)}</span>
-            <div>
-              <h1>${_escapeHtml(dev.model_name || theme.label)}</h1>
-              <div class="sub">DomoLink Box • Supervision 100 % Locale (Zéro Cloud)</div>
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+            <button class="menu-btn ${this._narrow ? "force-show" : ""}" id="btn-ha-menu" title="Menu Home Assistant" aria-label="Menu Home Assistant">☰</button>
+            <div class="brand clickable-card" id="btn-open-box-modal" style="padding:4px 8px;border-radius:10px;" title="Cliquer pour voir les appareils connectés directement à la box">
+              ${renderHardwareSvg("box", dev.operator, dev.model_name, theme.accent, 46)}
+              <span class="badge-op">${_escapeHtml(theme.badge)}</span>
+              <div>
+                <h1>${_escapeHtml(dev.model_name || theme.label)}</h1>
+                <div class="sub">DomoLink Box • Supervision 100 % Locale (Zéro Cloud)</div>
+              </div>
             </div>
           </div>
           <div class="actions">
@@ -1184,6 +1213,16 @@ class DomoLinkBoxPanel extends HTMLElement {
 
   _bindEvents(box) {
     const sr = this.shadowRoot;
+    const btnHaMenu = sr.getElementById("btn-ha-menu");
+    if (btnHaMenu) {
+      btnHaMenu.onclick = (e) => {
+        e.stopPropagation();
+        this.dispatchEvent(
+          new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })
+        );
+      };
+    }
+
     const sel = sr.getElementById("sel-box");
     if (sel) {
       sel.onchange = (e) => {
