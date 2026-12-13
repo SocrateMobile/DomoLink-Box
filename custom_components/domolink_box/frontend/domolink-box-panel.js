@@ -168,6 +168,243 @@ function _renderRateBar(rateKbps, maxKbps, color) {
   `;
 }
 
+function _assessOpticalQuality(rx, tx) {
+  const rxVal = rx !== null && rx !== undefined && rx !== "" ? Number(rx) : null;
+  const txVal = tx !== null && tx !== undefined && tx !== "" ? Number(tx) : null;
+  let label = "Inconnu";
+  let color = "#8b949e";
+  let pct = 0;
+
+  if (rxVal !== null && !Number.isNaN(rxVal)) {
+    if (rxVal <= -8 && rxVal >= -22) {
+      label = "Excellent";
+      color = "#34d399";
+      pct = 92;
+    } else if (rxVal < -22 && rxVal >= -25) {
+      label = "Bon";
+      color = "#38bdf8";
+      pct = 70;
+    } else if (rxVal < -25 && rxVal >= -28) {
+      label = "Limite";
+      color = "#f59e0b";
+      pct = 40;
+    } else {
+      label = "Critique";
+      color = "#ef4444";
+      pct = 15;
+    }
+  }
+
+  let txStatus = "";
+  let txColor = "#8b949e";
+  if (txVal !== null && !Number.isNaN(txVal)) {
+    if (txVal >= 0.5 && txVal <= 7.0) {
+      txStatus = "TX Optimal";
+      txColor = "#34d399";
+    } else {
+      txStatus = "TX À surveiller";
+      txColor = "#f59e0b";
+    }
+  }
+
+  const hint = txStatus
+    ? `RX idéal -8 à -22 dBm • ${txStatus} (+0.5 à +7.0 dBm)`
+    : "RX idéal -8 à -22 dBm (critique < -28 dBm)";
+
+  return { label, color, pct, hint, txStatus, txColor };
+}
+
+function _assessLatencyQuality(ms) {
+  if (ms === null || ms === undefined || Number.isNaN(Number(ms))) {
+    return { label: "—", color: "#8b949e" };
+  }
+  const v = Number(ms);
+  if (v < 10) return { label: "Excellent (Fibre)", color: "#34d399" };
+  if (v <= 25) return { label: "Bon", color: "#38bdf8" };
+  if (v <= 50) return { label: "Moyen", color: "#f59e0b" };
+  return { label: "Élevé", color: "#ef4444" };
+}
+
+function _assessDslQuality(noiseDb) {
+  if (noiseDb === null || noiseDb === undefined || Number.isNaN(Number(noiseDb))) {
+    return { label: "—", color: "#8b949e", pct: 0, hint: "" };
+  }
+  const v = Number(noiseDb);
+  if (v >= 10) {
+    return { label: "Excellent", color: "#34d399", pct: 92, hint: "Marge SNR >= 6 dB recommandée" };
+  }
+  if (v >= 6) {
+    return { label: "Bon", color: "#38bdf8", pct: 70, hint: "Marge SNR >= 6 dB recommandée" };
+  }
+  return { label: "Limite", color: "#f59e0b", pct: 35, hint: "Marge < 6 dB : risque de désynchro" };
+}
+
+function _assessBufferbloat(grade, idlePing, loadedDown, loadedUp) {
+  let g = grade ? String(grade).toUpperCase() : "";
+  if (!g && idlePing !== null && idlePing !== undefined) {
+    const idle = Number(idlePing);
+    const dl = loadedDown !== null && loadedDown !== undefined ? Number(loadedDown) : idle;
+    const ul = loadedUp !== null && loadedUp !== undefined ? Number(loadedUp) : idle;
+    const delta = Math.max(0, Math.max(dl, ul) - idle);
+    if (delta <= 5) g = "A+";
+    else if (delta <= 15) g = "A";
+    else if (delta <= 30) g = "B";
+    else if (delta <= 60) g = "C";
+    else g = "D";
+  }
+  const map = {
+    "A+": { color: "#34d399", desc: "Latence quasi nulle en charge — idéal jeu en ligne & visioconférence." },
+    "A": { color: "#34d399", desc: "Très faible gigue sous charge — connexion fluide multi-utilisateurs." },
+    "B": { color: "#38bdf8", desc: "Légère hausse de latence en charge — bon confort général." },
+    "C": { color: "#f59e0b", desc: "Latence modérée en saturation — SQM/QoS recommandé si appels sensibles." },
+    "D": { color: "#ef4444", desc: "Bufferbloat important — forte dégradation de latence lors des gros transferts." },
+  };
+  const info = map[g] || { color: "#8b949e", desc: "Lancez un speedtest complet pour évaluer la latence en charge." };
+  return { grade: g || "—", color: info.color, desc: info.desc };
+}
+
+const SPEEDTEST_TICKS = [0, 10, 50, 100, 250, 500, 1000, 2500];
+
+function _speedToGaugeFraction(mbps) {
+  const v = Math.max(0, Number(mbps) || 0);
+  if (v <= 0) return 0;
+  const maxIdx = SPEEDTEST_TICKS.length - 1;
+  if (v >= SPEEDTEST_TICKS[maxIdx]) return 1;
+  for (let i = 0; i < maxIdx; i++) {
+    const lo = SPEEDTEST_TICKS[i];
+    const hi = SPEEDTEST_TICKS[i + 1];
+    if (v <= hi) {
+      const seg = (v - lo) / (hi - lo);
+      return (i + seg) / maxIdx;
+    }
+  }
+  return 1;
+}
+
+function _speedColor(mbps, phase) {
+  if (phase === "upload") return "#c084fc";
+  const v = Number(mbps) || 0;
+  if (v < 10) return "#ef4444";
+  if (v < 100) return "#f59e0b";
+  if (v <= 500) return "#38bdf8";
+  return "#34d399";
+}
+
+function _renderSpeedtestSparkline(samples, color) {
+  const pts = Array.isArray(samples) ? samples.slice(-60) : [];
+  if (pts.length < 2) {
+    return '<div class="sub" style="text-align:center;padding:6px 0;">Courbe temps réel en attente d\'échantillons...</div>';
+  }
+  const w = 320;
+  const h = 44;
+  const maxVal = Math.max(10, ...pts);
+  const poly = pts
+    .map((val, i) => {
+      const x = ((i / (pts.length - 1)) * w).toFixed(1);
+      const y = (h - 4 - ((Number(val) || 0) / maxVal) * (h - 10)).toFixed(1);
+      return `${x},${y}`;
+    })
+    .join(" ");
+  const area = `0,${h} ${poly} ${w},${h}`;
+  return `
+    <svg id="st-sparkline-svg" viewBox="0 0 ${w} ${h}" style="width:100%;height:46px;display:block;" preserveAspectRatio="none">
+      <polygon fill="${color}" fill-opacity="0.14" points="${area}" />
+      <polyline fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" points="${poly}" />
+    </svg>
+  `;
+}
+
+function _renderSpeedometerSvg(liveMbps, phase, serverLabel) {
+  const cx = 170;
+  const cy = 165;
+  const r = 122;
+  const startDeg = 150;
+  const sweepDeg = 240;
+
+  const polar = (deg, rad) => {
+    const a = (deg * Math.PI) / 180;
+    return [cx + rad * Math.cos(a), cy + rad * Math.sin(a)];
+  };
+
+  const arcPath = (degStart, degEnd, rad) => {
+    const [x1, y1] = polar(degStart, rad);
+    const [x2, y2] = polar(degEnd, rad);
+    const large = degEnd - degStart > 180 ? 1 : 0;
+    return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${rad} ${rad} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+  };
+
+  const arcLen = (2 * Math.PI * r * sweepDeg) / 360;
+  const frac = phase === "ping" || phase === "idle" ? 0 : _speedToGaugeFraction(liveMbps);
+  const dashOffset = arcLen * (1 - frac);
+  const needleDeg = startDeg + frac * sweepDeg;
+  const color = _speedColor(liveMbps, phase);
+  const strokePaint = phase === "upload" ? "url(#st-grad-ul)" : color;
+
+  const phaseLabels = {
+    idle: "PRÊT",
+    ping: "PING",
+    download: "DOWNLOAD",
+    upload: "UPLOAD",
+    done: "TERMINÉ",
+    error: "ERREUR",
+  };
+  const phaseText = phaseLabels[phase] || "PRÊT";
+  const displayVal = Number(liveMbps) >= 100
+    ? Number(liveMbps).toFixed(0)
+    : Number(liveMbps) > 0
+      ? Number(liveMbps).toFixed(1)
+      : "0.0";
+
+  const ticksSvg = SPEEDTEST_TICKS.map((val, i) => {
+    const t = i / (SPEEDTEST_TICKS.length - 1);
+    const deg = startDeg + t * sweepDeg;
+    const [tx1, ty1] = polar(deg, r - 10);
+    const [tx2, ty2] = polar(deg, r + 2);
+    const [lx, ly] = polar(deg, r - 24);
+    const label = val >= 1000 ? `${(val / 1000).toFixed(val === 2500 ? 1 : 0)}G` : String(val);
+    return `
+      <line x1="${tx1.toFixed(1)}" y1="${ty1.toFixed(1)}" x2="${tx2.toFixed(1)}" y2="${ty2.toFixed(1)}" stroke="rgba(255,255,255,0.28)" stroke-width="2" stroke-linecap="round" />
+      <text x="${lx.toFixed(1)}" y="${(ly + 4).toFixed(1)}" text-anchor="middle" fill="#8b949e" font-size="11" font-weight="600">${label}</text>
+    `;
+  }).join("");
+
+  const bgPath = arcPath(startDeg, startDeg + sweepDeg, r);
+
+  return `
+    <svg id="st-gauge-svg" viewBox="0 0 340 272" style="width:100%;max-width:360px;height:auto;display:block;margin:0 auto;">
+      <defs>
+        <linearGradient id="st-grad-ul" x1="0%" y1="100%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#8b5cf6" />
+          <stop offset="100%" stop-color="#ec4899" />
+        </linearGradient>
+        <filter id="st-glow" x="-20%" y="-20%" width="140%" height="140%">
+          <feGaussianBlur stdDeviation="4" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>
+      <path d="${bgPath}" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="14" stroke-linecap="round" />
+      <path id="st-arc-active" d="${bgPath}" fill="none" stroke="${strokePaint}" stroke-width="14" stroke-linecap="round"
+        stroke-dasharray="${arcLen.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}" filter="url(#st-glow)"
+        style="transition: stroke-dashoffset 0.22s ease-out, stroke 0.25s ease;" />
+      ${ticksSvg}
+      <g id="st-needle" style="transform: rotate(${needleDeg.toFixed(2)}deg); transform-origin: ${cx}px ${cy}px; transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);">
+        <polygon points="${cx},${cy - 4} ${cx + r - 18},${cy} ${cx},${cy + 4} ${cx - 14},${cy}" fill="#f0f6fc" opacity="0.92" />
+        <circle cx="${cx}" cy="${cy}" r="8" fill="#161b22" stroke="${color}" stroke-width="3" />
+      </g>
+      <g transform="translate(${cx}, ${cy + 38})">
+        <rect id="st-phase-bg" x="-44" y="-22" width="88" height="20" rx="10" fill="rgba(255,255,255,0.08)" stroke="${color}" stroke-opacity="0.45" />
+        <text id="st-phase-text" x="0" y="-8" text-anchor="middle" fill="${color}" font-size="10" font-weight="700" letter-spacing="0.08em">${_escapeHtml(phaseText)}</text>
+      </g>
+      <text id="st-live-val" x="${cx}" y="${cy + 74}" text-anchor="middle" fill="#f0f6fc" font-size="34" font-weight="800" style="font-variant-numeric:tabular-nums;">${_escapeHtml(displayVal)}</text>
+      <text x="${cx}" y="${cy + 92}" text-anchor="middle" fill="#8b949e" font-size="12" font-weight="600">Mb/s</text>
+      <text id="st-server-label" x="${cx}" y="${cy + 108}" text-anchor="middle" fill="#8b949e" font-size="11">${_escapeHtml(serverLabel || "")}</text>
+    </svg>
+  `;
+}
+
 const TAG_ICONS = {
   camera: "📷",
   nas: "🗄️",
@@ -380,6 +617,13 @@ class DomoLinkBoxPanel extends HTMLElement {
     this._toast = "";
     this._lastFetch = 0;
     this._pollTimer = null;
+    this._speedtestServers = {};
+    this._speedtestServersLoading = false;
+    this._selectedSpeedtestServerId = "";
+    this._speedtestRunning = false;
+    this._speedtestStatus = null;
+    this._speedtestSamples = [];
+    this._speedtestPollTimer = null;
   }
 
   connectedCallback() {
@@ -393,6 +637,7 @@ class DomoLinkBoxPanel extends HTMLElement {
       clearInterval(this._pollTimer);
       this._pollTimer = null;
     }
+    this._stopSpeedtestPolling();
   }
 
   set hass(hass) {
@@ -413,7 +658,7 @@ class DomoLinkBoxPanel extends HTMLElement {
 
   async _fetchSnapshot(force = false) {
     if (!this._hass || !this._hass.callWS) return;
-    if (!force && (this._searchFocused || this._aliasModal || this._showNatForm || this._showRebootConfirm)) {
+    if (!force && (this._searchFocused || this._aliasModal || this._showNatForm || this._showRebootConfirm || this._speedtestRunning)) {
       return;
     }
     const now = Date.now();
@@ -458,6 +703,169 @@ class DomoLinkBoxPanel extends HTMLElement {
       this._busy = false;
       this._showRebootConfirm = false;
       this._render();
+    }
+  }
+
+  _stopSpeedtestPolling() {
+    if (this._speedtestPollTimer) {
+      clearInterval(this._speedtestPollTimer);
+      this._speedtestPollTimer = null;
+    }
+  }
+
+  async _fetchSpeedtestServers(entryId, notifyOnDone = false) {
+    if (!this._hass || !this._hass.callWS || this._speedtestServersLoading) return;
+    this._speedtestServersLoading = true;
+    this._render();
+    try {
+      const res = await this._hass.callWS({
+        type: "domolink_box/get_speedtest_servers",
+        entry_id: entryId,
+      });
+      const list = Array.isArray(res && res.servers)
+        ? res.servers
+        : Array.isArray(res)
+          ? res
+          : [];
+      this._speedtestServers[entryId] = list;
+      if (notifyOnDone) this._notify(`${list.length} serveur(s) speedtest chargé(s)`);
+    } catch (err) {
+      if (notifyOnDone) {
+        this._notify(`Serveurs indisponibles : ${(err && err.message) || "erreur"}`);
+      }
+    } finally {
+      this._speedtestServersLoading = false;
+      this._render();
+    }
+  }
+
+  async _startSpeedtest(box) {
+    if (!this._hass || !this._hass.callWS || this._speedtestRunning || this._busy) return;
+    const entryId = box.entry_id;
+    this._speedtestRunning = true;
+    this._speedtestSamples = [];
+    this._speedtestStatus = {
+      active: true,
+      phase: "ping",
+      live_mbps: 0,
+      server: null,
+    };
+    this._render();
+
+    let sawActive = false;
+    let finished = false;
+    const finishTest = async (msg) => {
+      if (finished) return;
+      finished = true;
+      this._stopSpeedtestPolling();
+      this._speedtestRunning = false;
+      await this._fetchSnapshot(true);
+      if (msg) this._notify(msg);
+      this._render();
+    };
+
+    this._stopSpeedtestPolling();
+    this._speedtestPollTimer = setInterval(async () => {
+      if (!this._speedtestRunning || !this._hass) return;
+      try {
+        const st = await this._hass.callWS({
+          type: "domolink_box/get_speedtest_status",
+          entry_id: entryId,
+        });
+        if (!st || typeof st !== "object") return;
+        if (st.active) sawActive = true;
+        this._speedtestStatus = st;
+        const phase = String(st.phase || "idle").toLowerCase();
+        const mbps = Number(st.live_mbps) || 0;
+        if ((phase === "download" || phase === "upload") && mbps >= 0) {
+          this._speedtestSamples.push(mbps);
+          if (this._speedtestSamples.length > 60) this._speedtestSamples.shift();
+        }
+        this._updateSpeedtestGaugeDom();
+        if (phase === "done" || phase === "error" || (sawActive && st.active === false)) {
+          await finishTest(phase === "error" ? "Speedtest interrompu" : "Speedtest terminé");
+        }
+      } catch (_err) {
+        // Ignore transient status poll error while run_speedtest is in flight
+      }
+    }, 250);
+
+    try {
+      const payload = { type: "domolink_box/run_speedtest", entry_id: entryId };
+      if (this._selectedSpeedtestServerId) {
+        payload.server_id = this._selectedSpeedtestServerId;
+      }
+      const res = await this._hass.callWS(payload);
+      if (res && typeof res === "object" && !res.async) {
+        this._speedtestStatus = {
+          active: false,
+          phase: "done",
+          live_mbps: Number(res.download_mbps) || 0,
+          ...res,
+        };
+      }
+      await finishTest("Speedtest terminé");
+    } catch (err) {
+      await finishTest(`Erreur speedtest : ${(err && err.message) || "commande refusée"}`);
+    }
+  }
+
+  _updateSpeedtestGaugeDom() {
+    const sr = this.shadowRoot;
+    if (!sr || this._activeTab !== "speedtest") return;
+    const st = this._speedtestStatus || {};
+    const phase = String(st.phase || "idle").toLowerCase();
+    const liveMbps = Number(st.live_mbps) || 0;
+    const frac = phase === "ping" || phase === "idle" ? 0 : _speedToGaugeFraction(liveMbps);
+    const r = 122;
+    const arcLen = (2 * Math.PI * r * 240) / 360;
+    const dashOffset = arcLen * (1 - frac);
+    const needleDeg = 150 + frac * 240;
+    const color = _speedColor(liveMbps, phase);
+    const strokePaint = phase === "upload" ? "url(#st-grad-ul)" : color;
+
+    const arcEl = sr.getElementById("st-arc-active");
+    if (arcEl) {
+      arcEl.setAttribute("stroke", strokePaint);
+      arcEl.setAttribute("stroke-dashoffset", dashOffset.toFixed(2));
+    }
+    const needleEl = sr.getElementById("st-needle");
+    if (needleEl) {
+      needleEl.style.transform = `rotate(${needleDeg.toFixed(2)}deg)`;
+      const hub = needleEl.querySelector("circle");
+      if (hub) hub.setAttribute("stroke", color);
+    }
+    const valEl = sr.getElementById("st-live-val");
+    if (valEl) {
+      valEl.textContent = liveMbps >= 100 ? liveMbps.toFixed(0) : liveMbps > 0 ? liveMbps.toFixed(1) : "0.0";
+    }
+    const phaseLabels = {
+      idle: "PRÊT",
+      ping: "PING",
+      download: "DOWNLOAD",
+      upload: "UPLOAD",
+      done: "TERMINÉ",
+      error: "ERREUR",
+    };
+    const phaseEl = sr.getElementById("st-phase-text");
+    if (phaseEl) {
+      phaseEl.textContent = phaseLabels[phase] || "PRÊT";
+      phaseEl.setAttribute("fill", color);
+    }
+    const phaseBg = sr.getElementById("st-phase-bg");
+    if (phaseBg) {
+      phaseBg.setAttribute("stroke", color);
+    }
+    const srvEl = sr.getElementById("st-server-label");
+    if (srvEl && st.server) {
+      const sName = typeof st.server === "string"
+        ? st.server
+        : `${st.server.sponsor || ""}${st.server.name ? ` • ${st.server.name}` : ""}`;
+      if (sName) srvEl.textContent = sName;
+    }
+    const sparkWrap = sr.getElementById("st-sparkline-wrap");
+    if (sparkWrap) {
+      sparkWrap.innerHTML = _renderSpeedtestSparkline(this._speedtestSamples, color);
     }
   }
 
@@ -659,6 +1067,47 @@ class DomoLinkBoxPanel extends HTMLElement {
         .ac-item:last-child { border-bottom: none; }
         .ac-item:hover, .ac-item.selected { background: rgba(255, 255, 255, 0.09); }
         .ac-item.selected { border-left: 3px solid var(--accent); }
+        .qual-row {
+          display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap;
+          margin-left: 6px; vertical-align: middle;
+        }
+        .qual-badge {
+          display: inline-flex; align-items: center; gap: 4px;
+          padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+          border: 1px solid currentColor; background: rgba(255, 255, 255, 0.05);
+        }
+        .qual-bar-track {
+          display: inline-block; width: 52px; height: 5px; border-radius: 999px;
+          background: rgba(255, 255, 255, 0.1); overflow: hidden; vertical-align: middle;
+        }
+        .qual-bar-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
+        .qual-hint { font-size: 11px; color: #8b949e; margin-top: 3px; }
+        .st-server-bar {
+          display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+          justify-content: space-between;
+        }
+        .st-server-bar select { flex: 1 1 320px; min-width: 220px; }
+        .st-hero {
+          display: flex; flex-direction: column; align-items: center; gap: 12px;
+          padding: 22px 20px; margin-top: 16px;
+        }
+        .st-go-btn {
+          min-width: 210px; padding: 13px 28px; border-radius: 999px;
+          font-size: 15px; font-weight: 700; letter-spacing: 0.04em;
+          background: linear-gradient(135deg, var(--accent), #38bdf8);
+          border: none; color: #fff; box-shadow: 0 8px 24px rgba(56, 189, 248, 0.28);
+        }
+        .st-go-btn:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.08); }
+        .st-go-btn:disabled { opacity: 0.65; cursor: wait; }
+        .st-results-grid {
+          display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+          gap: 12px; margin-top: 16px;
+        }
+        .st-grade-badge {
+          display: inline-flex; align-items: center; justify-content: center;
+          width: 44px; height: 44px; border-radius: 12px; font-size: 20px; font-weight: 800;
+          border: 2px solid currentColor; background: rgba(255, 255, 255, 0.05);
+        }
       </style>
     `;
 
@@ -722,13 +1171,15 @@ class DomoLinkBoxPanel extends HTMLElement {
       const curPing = wan.ping_ms !== null && wan.ping_ms !== undefined
         ? Number(wan.ping_ms)
         : (speedtest && speedtest.latency_ms !== null && speedtest.latency_ms !== undefined ? Number(speedtest.latency_ms) : null);
+      const pingQual = _assessLatencyQuality(curPing);
       const pingBadge = curPing === null
         ? ""
-        : curPing < 25
-          ? '<span class="badge-link" style="color:#34d399;">Bon</span>'
-          : curPing < 60
-            ? '<span class="badge-link" style="color:#fbbf24;">Moyen</span>'
-            : '<span class="badge-link" style="color:#f87171;">Élevé</span>';
+        : `<span class="qual-badge" style="color:${pingQual.color};margin-left:6px;">${_escapeHtml(pingQual.label)}</span>`;
+
+      const hasOptic = lineDiag.sfp_rx_power_dbm !== null && lineDiag.sfp_rx_power_dbm !== undefined;
+      const hasDsl = !hasOptic && lineDiag.dsl_noise_down_db !== null && lineDiag.dsl_noise_down_db !== undefined;
+      const opticQual = hasOptic ? _assessOpticalQuality(lineDiag.sfp_rx_power_dbm, lineDiag.sfp_tx_power_dbm) : null;
+      const dslQual = hasDsl ? _assessDslQuality(lineDiag.dsl_noise_down_db) : null;
 
       tabContent = `
         <div class="grid">
@@ -823,19 +1274,38 @@ class DomoLinkBoxPanel extends HTMLElement {
             ${_renderPingSparkline(history)}
             <div class="kpi-meta" style="margin-top:8px;">
               ${
-                lineDiag.sfp_rx_power_dbm !== null && lineDiag.sfp_rx_power_dbm !== undefined
-                  ? `Optique RX : <strong style="color:#e6edf3">${_escapeHtml(lineDiag.sfp_rx_power_dbm)} dBm</strong>${
-                      lineDiag.sfp_tx_power_dbm !== null && lineDiag.sfp_tx_power_dbm !== undefined
-                        ? ` • TX : ${_escapeHtml(lineDiag.sfp_tx_power_dbm)} dBm`
-                        : ""
-                    }`
-                  : lineDiag.dsl_noise_down_db !== null && lineDiag.dsl_noise_down_db !== undefined
-                    ? `Marge DSL : <strong style="color:#e6edf3">${_escapeHtml(lineDiag.dsl_noise_down_db)} dB</strong> • Atténuation : ${_escapeHtml(lineDiag.dsl_attn_down_db ?? "—")} dB`
+                hasOptic
+                  ? `<div>
+                      Optique RX : <strong style="color:#e6edf3">${_escapeHtml(lineDiag.sfp_rx_power_dbm)} dBm</strong>${
+                        lineDiag.sfp_tx_power_dbm !== null && lineDiag.sfp_tx_power_dbm !== undefined
+                          ? ` • TX : <strong style="color:#e6edf3">${_escapeHtml(lineDiag.sfp_tx_power_dbm)} dBm</strong>`
+                          : ""
+                      }
+                      <span class="qual-row">
+                        <span class="qual-badge" style="color:${opticQual.color};">${_escapeHtml(opticQual.label)}</span>
+                        <span class="qual-bar-track"><span class="qual-bar-fill" style="width:${opticQual.pct}%;background:${opticQual.color};"></span></span>
+                        ${
+                          opticQual.txStatus
+                            ? `<span class="qual-badge" style="color:${opticQual.txColor};">${_escapeHtml(opticQual.txStatus)}</span>`
+                            : ""
+                        }
+                      </span>
+                      <div class="qual-hint">${_escapeHtml(opticQual.hint)}</div>
+                    </div>`
+                  : hasDsl
+                    ? `<div>
+                        Marge DSL : <strong style="color:#e6edf3">${_escapeHtml(lineDiag.dsl_noise_down_db)} dB</strong> • Atténuation : ${_escapeHtml(lineDiag.dsl_attn_down_db ?? "—")} dB
+                        <span class="qual-row">
+                          <span class="qual-badge" style="color:${dslQual.color};">${_escapeHtml(dslQual.label)}</span>
+                          <span class="qual-bar-track"><span class="qual-bar-fill" style="width:${dslQual.pct}%;background:${dslQual.color};"></span></span>
+                        </span>
+                        <div class="qual-hint">${_escapeHtml(dslQual.hint)}</div>
+                      </div>`
                     : "Métriques physiques optiques/DSL non exposées par cette box"
               }
               ${
                 speedtest && speedtest.download_mbps
-                  ? ` • Speedtest : <strong style="color:#e6edf3">${_escapeHtml(speedtest.download_mbps)} Mb/s</strong>`
+                  ? `<div style="margin-top:4px;">Speedtest : <strong style="color:#e6edf3">${_escapeHtml(speedtest.download_mbps)} Mb/s</strong></div>`
                   : ""
               }
             </div>
@@ -1198,6 +1668,161 @@ class DomoLinkBoxPanel extends HTMLElement {
           </div>
         </div>
       `;
+    } else if (this._activeTab === "speedtest") {
+      const servers = Array.isArray(this._speedtestServers[box.entry_id])
+        ? this._speedtestServers[box.entry_id]
+        : (Array.isArray(box.speedtest_servers) ? box.speedtest_servers : []);
+      const stHistory = Array.isArray(box.speedtest_history)
+        ? box.speedtest_history
+        : (speedtest ? [speedtest] : []);
+      const activeSt = this._speedtestStatus || {};
+      const stPhase = this._speedtestRunning
+        ? String(activeSt.phase || "ping").toLowerCase()
+        : (activeSt.phase === "done" ? "done" : "idle");
+      const liveMbps = this._speedtestRunning
+        ? (Number(activeSt.live_mbps) || 0)
+        : (speedtest && speedtest.download_mbps ? Number(speedtest.download_mbps) : 0);
+
+      const latest = (activeSt.phase === "done" && activeSt.download_mbps !== undefined)
+        ? activeSt
+        : (speedtest || {});
+      const dlVal = latest.download_mbps !== undefined && latest.download_mbps !== null ? Number(latest.download_mbps) : null;
+      const ulVal = latest.upload_mbps !== undefined && latest.upload_mbps !== null ? Number(latest.upload_mbps) : null;
+      const idlePing = latest.latency_ms ?? latest.ping_ms ?? null;
+      const jitterVal = latest.jitter_ms ?? null;
+      const loadedDl = latest.loaded_ping_down_ms ?? latest.ping_dl_ms ?? null;
+      const loadedUl = latest.loaded_ping_up_ms ?? latest.ping_ul_ms ?? null;
+      const lossVal = latest.packet_loss_pct ?? latest.packet_loss ?? null;
+      const bb = _assessBufferbloat(latest.bufferbloat_grade, idlePing, loadedDl, loadedUl);
+
+      let activeServerLabel = `Auto (${theme.label})`;
+      if (activeSt.server) {
+        activeServerLabel = typeof activeSt.server === "string"
+          ? activeSt.server
+          : `${activeSt.server.sponsor || ""}${activeSt.server.name ? ` • ${activeSt.server.name}` : ""}`;
+      } else if (this._selectedSpeedtestServerId) {
+        const found = servers.find((s) => String(s.id) === String(this._selectedSpeedtestServerId));
+        if (found) activeServerLabel = `${found.sponsor || ""} • ${found.name || ""}`;
+      } else if (latest.server_sponsor || latest.server_name) {
+        activeServerLabel = `${latest.server_sponsor || ""}${latest.server_name ? ` • ${latest.server_name}` : ""}`;
+      }
+
+      const sortedServers = [...servers].sort((a, b) => Number(Boolean(b.operator_match)) - Number(Boolean(a.operator_match)));
+
+      tabContent = `
+        <div class="card">
+          <div class="st-server-bar">
+            <div style="display:flex;align-items:center;gap:10px;flex:1 1 320px;flex-wrap:wrap;">
+              <strong style="font-size:13px;">Serveur :</strong>
+              <select id="sel-speedtest-server" ${this._speedtestRunning ? "disabled" : ""}>
+                <option value="" ${!this._selectedSpeedtestServerId ? "selected" : ""}>Auto — Meilleur serveur ${_escapeHtml(theme.label)}</option>
+                ${sortedServers
+                  .map((srv) => {
+                    const id = String(srv.id ?? "");
+                    const matchTag = srv.operator_match ? "★ " : "";
+                    const dist = srv.distance_km !== undefined && srv.distance_km !== null ? `${Number(srv.distance_km).toFixed(0)} km` : "— km";
+                    const pMs = srv.ping_ms !== undefined && srv.ping_ms !== null ? `${Number(srv.ping_ms).toFixed(0)} ms` : "— ms";
+                    return `<option value="${_escapeHtml(id)}" ${
+                      this._selectedSpeedtestServerId === id ? "selected" : ""
+                    }>${matchTag}${_escapeHtml(srv.sponsor || "Serveur")} • ${_escapeHtml(srv.name || "")} • ${dist} • ${pMs}</option>`;
+                  })
+                  .join("")}
+              </select>
+            </div>
+            <button id="btn-refresh-speedtest-servers" ${this._speedtestServersLoading || this._speedtestRunning ? "disabled" : ""}>
+              ${this._speedtestServersLoading ? "Chargement..." : "↻ Serveurs"}
+            </button>
+          </div>
+        </div>
+
+        <div class="card st-hero">
+          ${_renderSpeedometerSvg(liveMbps, stPhase, activeServerLabel)}
+          <div id="st-sparkline-wrap" style="width:100%;max-width:420px;">
+            ${_renderSpeedtestSparkline(this._speedtestSamples, _speedColor(liveMbps, stPhase))}
+          </div>
+          <button class="st-go-btn" id="btn-speedtest-go" ${this._speedtestRunning || this._busy ? "disabled" : ""}>
+            ${this._speedtestRunning ? "⚡ Test en cours..." : "GO • Lancer Speedtest"}
+          </button>
+        </div>
+
+        <div class="st-results-grid">
+          <div class="card">
+            <div class="kpi-label">Download</div>
+            <div class="kpi-val" style="color:#34d399;">${dlVal !== null ? `${_escapeHtml(dlVal.toFixed(1))}` : "—"} <span style="font-size:13px;color:#8b949e;">Mb/s</span></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Upload</div>
+            <div class="kpi-val" style="color:#c084fc;">${ulVal !== null ? `${_escapeHtml(ulVal.toFixed(1))}` : "—"} <span style="font-size:13px;color:#8b949e;">Mb/s</span></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Ping Idle</div>
+            <div class="kpi-val">${idlePing !== null ? `${_escapeHtml(Number(idlePing).toFixed(1))}` : "—"} <span style="font-size:13px;color:#8b949e;">ms</span></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Jitter</div>
+            <div class="kpi-val">${jitterVal !== null ? `${_escapeHtml(Number(jitterVal).toFixed(1))}` : "—"} <span style="font-size:13px;color:#8b949e;">ms</span></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Ping en charge (DL / UL)</div>
+            <div class="kpi-val" style="font-size:20px;">
+              ${loadedDl !== null ? _escapeHtml(Number(loadedDl).toFixed(0)) : "—"} / ${loadedUl !== null ? _escapeHtml(Number(loadedUl).toFixed(0)) : "—"}
+              <span style="font-size:13px;color:#8b949e;">ms</span>
+            </div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Perte de paquets</div>
+            <div class="kpi-val">${lossVal !== null ? `${_escapeHtml(Number(lossVal).toFixed(1))}` : "—"} <span style="font-size:13px;color:#8b949e;">%</span></div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+          <span class="st-grade-badge" style="color:${bb.color};">${_escapeHtml(bb.grade)}</span>
+          <div style="flex:1 1 240px;">
+            <strong style="font-size:14px;">Bufferbloat Grade : ${_escapeHtml(bb.grade)}</strong>
+            <div class="sub" style="margin-top:4px;font-size:13px;">${_escapeHtml(bb.desc)}</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px;">
+          <strong>Historique des Speedtests (${stHistory.length})</strong>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Date</th><th>Serveur / Sponsor</th><th>DL (Mb/s)</th><th>UL (Mb/s)</th><th>Ping (ms)</th><th>Jitter (ms)</th><th>Grade</th></tr>
+              </thead>
+              <tbody>
+                ${
+                  stHistory.length === 0
+                    ? '<tr><td colspan="7" style="color:#8b949e;">Aucun test enregistré pour le moment.</td></tr>'
+                    : stHistory
+                        .map((item) => {
+                          const dt = item.ts_iso ? new Date(item.ts_iso).toLocaleString("fr-FR") : "—";
+                          const srvTxt = item.server_sponsor
+                            ? `${item.server_sponsor}${item.server_name ? ` • ${item.server_name}` : ""}`
+                            : (item.server || "Auto");
+                          const itemBb = _assessBufferbloat(
+                            item.bufferbloat_grade,
+                            item.latency_ms ?? item.ping_ms,
+                            item.loaded_ping_down_ms ?? item.ping_dl_ms,
+                            item.loaded_ping_up_ms ?? item.ping_ul_ms
+                          );
+                          return `<tr>
+                            <td>${_escapeHtml(dt)}</td>
+                            <td>${_escapeHtml(srvTxt)}</td>
+                            <td><strong style="color:#34d399;">${item.download_mbps !== undefined && item.download_mbps !== null ? _escapeHtml(Number(item.download_mbps).toFixed(1)) : "—"}</strong></td>
+                            <td><strong style="color:#c084fc;">${item.upload_mbps !== undefined && item.upload_mbps !== null ? _escapeHtml(Number(item.upload_mbps).toFixed(1)) : "—"}</strong></td>
+                            <td>${item.latency_ms ?? item.ping_ms ?? "—"}</td>
+                            <td>${item.jitter_ms ?? "—"}</td>
+                            <td><span class="qual-badge" style="color:${itemBb.color};">${_escapeHtml(itemBb.grade)}</span></td>
+                          </tr>`;
+                        })
+                        .join("")
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
     }
 
     this.shadowRoot.innerHTML = `${styles}
@@ -1244,6 +1869,7 @@ class DomoLinkBoxPanel extends HTMLElement {
 
         <div class="tabs">
           <button class="tab ${this._activeTab === "overview" ? "active" : ""}" data-tab="overview">Vue d'ensemble</button>
+          <button class="tab ${this._activeTab === "speedtest" ? "active" : ""}" data-tab="speedtest">⚡ Speedtest</button>
           <button class="tab ${this._activeTab === "topology" ? "active" : ""}" data-tab="topology">Topologie Mesh</button>
           <button class="tab ${this._activeTab === "hosts" ? "active" : ""}" data-tab="hosts">Appareils LAN (${onlineHosts})</button>
           <button class="tab ${this._activeTab === "equipments" ? "active" : ""}" data-tab="equipments">Répéteurs & TV (${repeaters.length + players.length})</button>
@@ -1397,6 +2023,9 @@ class DomoLinkBoxPanel extends HTMLElement {
       b.onclick = () => {
         this._activeTab = b.dataset.tab;
         this._render();
+        if (this._activeTab === "speedtest" && !this._speedtestServers[box.entry_id]) {
+          this._fetchSpeedtestServers(box.entry_id, false);
+        }
       };
     });
 
@@ -1595,11 +2224,31 @@ class DomoLinkBoxPanel extends HTMLElement {
 
     const btnSpeedtest = sr.getElementById("btn-run-speedtest");
     if (btnSpeedtest) {
-      btnSpeedtest.onclick = () =>
-        this._callAdminWs(
-          { type: "domolink_box/run_speedtest", entry_id: box.entry_id },
-          "Test de latence et débit WAN terminé"
-        );
+      btnSpeedtest.onclick = () => {
+        this._activeTab = "speedtest";
+        if (!this._speedtestServers[box.entry_id]) {
+          this._fetchSpeedtestServers(box.entry_id, false);
+        }
+        this._startSpeedtest(box);
+      };
+    }
+
+    const selStServer = sr.getElementById("sel-speedtest-server");
+    if (selStServer) {
+      selStServer.onchange = (e) => {
+        this._selectedSpeedtestServerId = e.target.value;
+        this._render();
+      };
+    }
+
+    const btnRefreshStServers = sr.getElementById("btn-refresh-speedtest-servers");
+    if (btnRefreshStServers) {
+      btnRefreshStServers.onclick = () => this._fetchSpeedtestServers(box.entry_id, true);
+    }
+
+    const btnStGo = sr.getElementById("btn-speedtest-go");
+    if (btnStGo) {
+      btnStGo.onclick = () => this._startSpeedtest(box);
     }
 
     const btnRingPhone = sr.getElementById("btn-ring-phone");

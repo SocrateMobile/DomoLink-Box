@@ -1,8 +1,11 @@
 """DataUpdateCoordinator for DomoLink Box."""
 from __future__ import annotations
 
+import asyncio
+from dataclasses import asdict
 from datetime import datetime, timedelta
 import logging
+import time
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -41,9 +44,14 @@ from .const import (
 )
 from .drivers import BaseBoxDriver, BoxAuthError, BoxDriverError
 from .local_store import DomoLinkBoxLocalStore
-from .models import BandwidthSample, BoxSnapshot, SpeedTestResult, TvPlayer, WifiRepeater
+from .models import BandwidthSample, BoxSnapshot, SpeedTestResult, SpeedTestServer, TvPlayer, WifiRepeater
 from .network_audit import compute_network_audit
-from .network_tools import async_probe_ping_and_dns, async_run_wan_probe, is_ipv4_address
+from .network_tools import (
+    async_fetch_ookla_servers,
+    async_probe_ping_and_dns,
+    async_run_ookla_speedtest,
+    is_ipv4_address,
+)
 from .wifi_scheduler import is_in_quiet_window
 
 _LOGGER = logging.getLogger(__name__)
@@ -63,6 +71,18 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         self.store = DomoLinkBoxLocalStore(hass, entry.entry_id)
         self._history: list[BandwidthSample] = []
         self._last_speedtest: SpeedTestResult | None = None
+        self._speedtest_lock = asyncio.Lock()
+        self.speedtest_progress: dict[str, Any] = {
+            "running": False,
+            "phase": "idle",
+            "progress_pct": 0,
+            "live_mbps": None,
+            "live_latency_ms": None,
+            "server": None,
+        }
+        self.speedtest_history: list[SpeedTestResult] = []
+        self.speedtest_servers: list[SpeedTestServer] = []
+        self._speedtest_servers_fetched_at: float = 0.0
         self._last_schedule_quiet: bool | None = None
         interval = self._compute_interval(entry)
         super().__init__(
@@ -177,14 +197,103 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             return {str(m).strip().upper() for m in raw if str(m).strip()}
         return set()
 
-    async def async_run_speedtest(self) -> SpeedTestResult:
-        """Run on-demand bounded WAN latency/throughput probe and refresh snapshot."""
-        res = await async_run_wan_probe(self.driver._session)
-        self._last_speedtest = res
-        if self.data is not None:
-            self.data.last_speedtest = res
-            self.async_set_updated_data(self.data)
-        return res
+    async def async_get_speedtest_servers(self, refresh: bool = False) -> list[SpeedTestServer]:
+        """Return cached or freshly fetched ISP-aware Ookla speedtest servers."""
+        if (
+            not refresh
+            and self.speedtest_servers
+            and (time.monotonic() - self._speedtest_servers_fetched_at) < 600.0
+        ):
+            return list(self.speedtest_servers)
+        servers = await async_fetch_ookla_servers(
+            self.driver._session, operator=self.operator
+        )
+        self.speedtest_servers = servers
+        self._speedtest_servers_fetched_at = time.monotonic()
+        return list(self.speedtest_servers)
+
+    async def async_run_speedtest(self, server_id: str | None = None) -> SpeedTestResult:
+        """Run on-demand Ookla-style multi-stream speedtest, guarded against concurrency."""
+        async with self._speedtest_lock:
+            selected: SpeedTestServer | None = None
+            if server_id:
+                sid = str(server_id).strip()
+                selected = next((s for s in self.speedtest_servers if s.id == sid), None)
+                if selected is None:
+                    servers = await self.async_get_speedtest_servers(refresh=False)
+                    selected = next((s for s in servers if s.id == sid), None)
+
+            server_dict = asdict(selected) if selected is not None else None
+            self.speedtest_progress = {
+                "running": True,
+                "phase": "server_select",
+                "progress_pct": 0,
+                "live_mbps": None,
+                "live_latency_ms": None,
+                "server": server_dict,
+            }
+
+            def _on_progress(
+                phase: str,
+                progress_pct: int,
+                live_mbps: float | None,
+                live_latency_ms: float | None,
+            ) -> None:
+                self.speedtest_progress = {
+                    "running": True,
+                    "phase": phase,
+                    "progress_pct": progress_pct,
+                    "live_mbps": live_mbps,
+                    "live_latency_ms": live_latency_ms,
+                    "server": self.speedtest_progress.get("server"),
+                }
+
+            res: SpeedTestResult | None = None
+            try:
+                res = await async_run_ookla_speedtest(
+                    self.driver._session,
+                    server=selected,
+                    operator=self.operator,
+                    progress_cb=_on_progress,
+                )
+                self._last_speedtest = res
+                self.speedtest_history.append(res)
+                if len(self.speedtest_history) > 15:
+                    self.speedtest_history = self.speedtest_history[-15:]
+                if self.data is not None:
+                    self.data.last_speedtest = res
+                    self.async_set_updated_data(self.data)
+                return res
+            finally:
+                self.speedtest_progress = {
+                    "running": False,
+                    "phase": "done" if res is not None else "error",
+                    "progress_pct": 100 if res is not None else self.speedtest_progress.get("progress_pct", 0),
+                    "live_mbps": res.download_mbps if res is not None else None,
+                    "live_latency_ms": res.latency_ms if res is not None else None,
+                    "server": (
+                        {
+                            "id": res.server_id,
+                            "name": res.server_name,
+                            "sponsor": res.server_sponsor,
+                            "distance_km": res.server_distance_km,
+                        }
+                        if res is not None and res.server_id
+                        else server_dict
+                    ),
+                }
+
+    def get_admin_snapshot(self) -> dict[str, Any] | None:
+        """Build full admin snapshot dict including speedtest state and history."""
+        if self.data is None:
+            return None
+        return {
+            "entry_id": self.entry.entry_id,
+            **self.data.to_admin_dict(),
+            "speedtest_progress": dict(self.speedtest_progress),
+            "speedtest_history": [asdict(r) for r in self.speedtest_history],
+            "speedtest_servers": [asdict(s) for s in self.speedtest_servers],
+        }
 
     async def _evaluate_wifi_schedule(self, snap: BoxSnapshot) -> None:
         """Apply Wi-Fi Night/Eco schedule transitions without repeated API calls."""

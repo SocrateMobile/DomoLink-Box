@@ -1,6 +1,7 @@
 """DomoLink Box integration setup, panel registration, and WebSocket API."""
 from __future__ import annotations
 
+from dataclasses import asdict
 import logging
 import os
 from typing import Any
@@ -36,6 +37,8 @@ from .const import (
     WS_DELETE_STATIC_LEASE,
     WS_GET_CARD_DATA,
     WS_GET_SNAPSHOT,
+    WS_GET_SPEEDTEST_SERVERS,
+    WS_GET_SPEEDTEST_STATUS,
     WS_PLAYER_COMMAND,
     WS_REBOOT,
     WS_REBOOT_REPEATER,
@@ -159,9 +162,10 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
         msg: dict[str, Any],
     ) -> None:
         boxes = []
-        for eid, coord in _iter_coordinators(hass, msg.get("entry_id")):
-            if coord.data is not None:
-                boxes.append({"entry_id": eid, **coord.data.to_admin_dict()})
+        for _, coord in _iter_coordinators(hass, msg.get("entry_id")):
+            snap_dict = coord.get_admin_snapshot()
+            if snap_dict is not None:
+                boxes.append(snap_dict)
         connection.send_result(msg["id"], {"version": VERSION, "boxes": boxes})
 
     @websocket_api.websocket_command(
@@ -446,6 +450,7 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
         {
             vol.Required("type"): WS_RUN_SPEEDTEST,
             vol.Optional("entry_id"): str,
+            vol.Optional("server_id"): str,
         }
     )
     @websocket_api.require_admin
@@ -459,14 +464,61 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
         if not coords:
             connection.send_error(msg["id"], "not_found", "No configured ISP router found")
             return
-        res = await coords[0][1].async_run_speedtest()
+        res = await coords[0][1].async_run_speedtest(server_id=msg.get("server_id"))
+        connection.send_result(msg["id"], asdict(res))
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_GET_SPEEDTEST_SERVERS,
+            vol.Optional("entry_id"): str,
+            vol.Optional("refresh", default=False): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_get_speedtest_servers(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        servers = await coords[0][1].async_get_speedtest_servers(
+            refresh=bool(msg.get("refresh", False))
+        )
+        connection.send_result(
+            msg["id"],
+            {"servers": [asdict(s) for s in servers]},
+        )
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_GET_SPEEDTEST_STATUS,
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_get_speedtest_status(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        coord = coords[0][1]
         connection.send_result(
             msg["id"],
             {
-                "ok": res.ok,
-                "latency_ms": res.latency_ms,
-                "download_mbps": res.download_mbps,
-                "ts_iso": res.ts_iso,
+                "progress": dict(coord.speedtest_progress),
+                "last_speedtest": (
+                    asdict(coord._last_speedtest) if coord._last_speedtest else None
+                ),
+                "history": [asdict(r) for r in coord.speedtest_history],
             },
         )
 
@@ -667,6 +719,8 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_set_host_block)
     websocket_api.async_register_command(hass, ws_add_static_lease)
     websocket_api.async_register_command(hass, ws_run_speedtest)
+    websocket_api.async_register_command(hass, ws_get_speedtest_servers)
+    websocket_api.async_register_command(hass, ws_get_speedtest_status)
     websocket_api.async_register_command(hass, ws_ack_device)
     websocket_api.async_register_command(hass, ws_set_host_alias)
     websocket_api.async_register_command(hass, ws_add_nat_rule)

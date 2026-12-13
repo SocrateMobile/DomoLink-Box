@@ -242,6 +242,22 @@ class BandwidthSample:
 
 
 @dataclass(slots=True)
+class SpeedTestServer:
+    """Ookla-style speedtest server descriptor."""
+
+    id: str
+    name: str
+    sponsor: str
+    country: str
+    cc: str
+    distance_km: float
+    host: str
+    url: str
+    ping_ms: float | None = None
+    operator_match: bool = False
+
+
+@dataclass(slots=True)
 class SpeedTestResult:
     """On-demand WAN latency / throughput diagnostic."""
 
@@ -250,6 +266,16 @@ class SpeedTestResult:
     download_mbps: float | None = None
     target: str = ""
     ok: bool = False
+    upload_mbps: float | None = None
+    jitter_ms: float | None = None
+    loaded_latency_dl_ms: float | None = None
+    loaded_latency_ul_ms: float | None = None
+    packet_loss_pct: float | None = None
+    server_id: str | None = None
+    server_name: str | None = None
+    server_sponsor: str | None = None
+    server_distance_km: float | None = None
+    bufferbloat_grade: str | None = None
 
 
 @dataclass(slots=True)
