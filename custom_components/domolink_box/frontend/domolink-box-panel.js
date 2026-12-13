@@ -1258,6 +1258,23 @@ class DomoLinkBoxPanel extends HTMLElement {
       const opticQual = hasOptic ? _assessOpticalQuality(lineDiag.sfp_rx_power_dbm, lineDiag.sfp_tx_power_dbm) : null;
       const dslQual = hasDsl ? _assessDslQuality(lineDiag.dsl_noise_down_db) : null;
 
+      // 4 badges supplémentaires : Qualité Wi-Fi globale, Santé Box, Sécurité LAN (+ Jitter/Perte dans Speedtest)
+      const wifiSignals = hosts
+        .filter((h) => h.active && h.connection_type === "wifi" && h.wifi_signal_dbm !== null && h.wifi_signal_dbm !== undefined)
+        .map((h) => Number(h.wifi_signal_dbm))
+        .filter((v) => !Number.isNaN(v));
+      const avgRssi = wifiSignals.length > 0
+        ? Math.round(wifiSignals.reduce((a, b) => a + b, 0) / wifiSignals.length)
+        : null;
+      const weakWifiCount = wifiSignals.filter((v) => v < -72).length;
+      const wifiQualColor = avgRssi === null ? "#9fb0c3" : avgRssi >= -62 ? "#34d399" : avgRssi >= -72 ? "#fbbf24" : "#f87171";
+      const wifiQualLabel = avgRssi === null ? "N/A" : avgRssi >= -62 ? "Excellent" : avgRssi >= -72 ? "Correct" : "Faible";
+
+      const tempVal = dev.cpu_temp_c !== null && dev.cpu_temp_c !== undefined ? Number(dev.cpu_temp_c) : null;
+      const tempColor = tempVal === null ? "#9fb0c3" : tempVal <= 65 ? "#34d399" : tempVal <= 78 ? "#fbbf24" : "#f87171";
+
+      const secColor = auditScore >= 85 && !dev.remote_access_enabled ? "#34d399" : auditScore >= 60 ? "#fbbf24" : "#f87171";
+
       tabContent = `
         <div class="grid">
           <div class="card">
@@ -1287,6 +1304,14 @@ class DomoLinkBoxPanel extends HTMLElement {
                 ? ` • Temp : ${_escapeHtml(dev.cpu_temp_c)}°C`
                 : ""
             } • <span style="color:var(--accent)">Voir détails ↗</span></div>
+            <div class="st-glass-badges" style="justify-content:flex-start;margin-top:8px;">
+              ${
+                avgRssi !== null
+                  ? `<span class="st-glass-badge" style="border-color:${wifiQualColor}66;"><span style="color:${wifiQualColor};">📶 Wi-Fi</span> ${_escapeHtml(avgRssi)} dBm (${_escapeHtml(wifiQualLabel)}${weakWifiCount > 0 ? ` • ${weakWifiCount} faible${weakWifiCount > 1 ? "s" : ""}` : ""})</span>`
+                  : `<span class="st-glass-badge" style="border-color:rgba(159,176,195,0.35);"><span>📶 Wi-Fi</span> ${wifi.enabled ? "Actif" : "Inactif"}</span>`
+              }
+              <span class="st-glass-badge" style="border-color:${tempColor}66;"><span style="color:${tempColor};">🌡️ Box</span> ${tempVal !== null ? `${_escapeHtml(tempVal)}°C • ` : ""}${_escapeHtml(_formatUptime(dev.uptime_seconds))}</span>
+            </div>
           </div>
         </div>
         <div class="card" style="margin-top:16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
@@ -1403,6 +1428,16 @@ class DomoLinkBoxPanel extends HTMLElement {
                           ? `<span class="st-glass-badge" style="border-color:rgba(251,191,36,0.45);"><span>⚡ Grade</span> ${_escapeHtml(speedtest.bufferbloat_grade)}</span>`
                           : ""
                       }
+                      ${
+                        speedtest.jitter_ms !== null && speedtest.jitter_ms !== undefined
+                          ? `<span class="st-glass-badge" style="border-color:rgba(56,189,248,0.45);"><span style="color:#38bdf8;">〰️ Jitter</span> ${_escapeHtml(Number(speedtest.jitter_ms).toFixed(1))} ms</span>`
+                          : ""
+                      }
+                      ${
+                        speedtest.packet_loss_pct !== null && speedtest.packet_loss_pct !== undefined
+                          ? `<span class="st-glass-badge" style="border-color:${Number(speedtest.packet_loss_pct) > 0 ? "rgba(248,113,113,0.45)" : "rgba(52,211,153,0.45)"};"><span style="color:${Number(speedtest.packet_loss_pct) > 0 ? "#f87171" : "#34d399"};">📦 Perte</span> ${_escapeHtml(Number(speedtest.packet_loss_pct).toFixed(1))}%</span>`
+                          : ""
+                      }
                     </div>`
                   : ""
               }
@@ -1414,6 +1449,15 @@ class DomoLinkBoxPanel extends HTMLElement {
             <div style="display:flex;justify-content:space-between;align-items:center;">
               <div class="kpi-label">Audit Santé Réseau</div>
               <strong style="font-size:20px;color:${auditScore >= 85 ? "#34d399" : (auditScore >= 60 ? "#fbbf24" : "#f87171")}">${_escapeHtml(auditScore)} / 100</strong>
+            </div>
+            <div class="st-glass-badges" style="justify-content:flex-start;margin-top:8px;">
+              <span class="st-glass-badge" style="border-color:${secColor}66;"><span style="color:${secColor};">🛡️ Sécurité LAN</span> ${auditScore}/100</span>
+              ${
+                dev.remote_access_enabled !== null && dev.remote_access_enabled !== undefined
+                  ? `<span class="st-glass-badge" style="border-color:${dev.remote_access_enabled ? "rgba(245,158,11,0.45)" : "rgba(52,211,153,0.45)"};"><span style="color:${dev.remote_access_enabled ? "#f59e0b" : "#34d399"};">🔐 Accès distant</span> ${dev.remote_access_enabled ? "Actif" : "Désactivé"}</span>`
+                  : ""
+              }
+              <span class="st-glass-badge" style="border-color:${unknownHosts.length > 0 ? "rgba(251,191,36,0.45)" : "rgba(52,211,153,0.45)"};"><span style="color:${unknownHosts.length > 0 ? "#fbbf24" : "#34d399"};">👁️ Inconnus</span> ${unknownHosts.length}</span>
             </div>
             ${
               auditIssues.length === 0
