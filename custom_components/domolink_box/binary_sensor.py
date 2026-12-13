@@ -94,6 +94,25 @@ BINARY_DESCRIPTIONS: tuple[DomoLinkBoxBinarySensorDescription, ...] = (
         exists_fn=lambda s: s.device.remote_access_enabled is not None,
         is_on_fn=lambda s: bool(s.device.remote_access_enabled),
     ),
+    DomoLinkBoxBinarySensorDescription(
+        key="dns_ok",
+        name="Résolution DNS",
+        icon="mdi:dns",
+        device_class=BinarySensorDeviceClass.CONNECTIVITY,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        exists_fn=lambda s: s.wan.dns_ok is not None,
+        is_on_fn=lambda s: bool(s.wan.dns_ok),
+    ),
+    DomoLinkBoxBinarySensorDescription(
+        key="dyndns_ok",
+        name="DynDNS",
+        icon="mdi:web-sync",
+        device_class=BinarySensorDeviceClass.CONNECTIVITY,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        exists_fn=lambda s: bool(s.device.dyndns_status),
+        is_on_fn=lambda s: all(s.device.dyndns_status.values()),
+        attrs_fn=lambda s: {"services": dict(s.device.dyndns_status)},
+    ),
 )
 
 

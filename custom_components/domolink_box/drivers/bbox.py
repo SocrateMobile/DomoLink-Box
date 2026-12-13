@@ -268,7 +268,7 @@ class BboxDriver(BaseBoxDriver):
 
     async def async_fetch_snapshot(self) -> BoxSnapshot:
         """Fetch Bbox state across /api/v1 endpoints and build BoxSnapshot."""
-        dev_raw, wan_ip_raw, wan_stats_raw, wifi_raw, hosts_raw, disp_raw, calls_raw, nat_raw, dhcp_raw = (
+        dev_raw, wan_ip_raw, wan_stats_raw, wifi_raw, hosts_raw, disp_raw, calls_raw, nat_raw, dhcp_raw, lan_ip_raw, ddns_raw = (
             await asyncio.gather(
                 self._api_request("GET", "device"),
                 self._optional_get("wan/ip"),
@@ -279,6 +279,8 @@ class BboxDriver(BaseBoxDriver):
                 self._optional_get("voip/fullcalllog"),
                 self._optional_get("nat/rules"),
                 self._optional_get("dhcp/clients"),
+                self._optional_get("lan/ip"),
+                self._optional_get("services/dyndns"),
             )
         )
 
@@ -296,6 +298,21 @@ class BboxDriver(BaseBoxDriver):
         elif isinstance(ra_raw, (bool, int)):
             remote_access_enabled = bool(ra_raw)
 
+        lan_ip_node = ((lan_ip_raw.get("lan") or {}).get("ip") or {}) if isinstance(lan_ip_raw, dict) else {}
+        lan_ip = str(lan_ip_node.get("address") or lan_ip_node.get("ipaddress") or "").strip() or None
+        dyndns_status: dict[str, bool] = {}
+        ddns_items = ddns_raw.get("dyndns") if isinstance(ddns_raw, dict) else None
+        if isinstance(ddns_items, list):
+            for item in ddns_items:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("enable") in (0, False, "0"):
+                    continue
+                host_k = str(item.get("service") or item.get("provider") or item.get("hostname") or "").strip()
+                if host_k:
+                    st_v = str(item.get("status") or item.get("state") or "").strip().lower()
+                    dyndns_status[host_k] = st_v in ("ok", "up", "updated", "connected", "1", "true", "good")
+
         device = BoxDeviceInfo(
             operator=OP_BBOX,
             model_name=str(dev.get("modelname") or "Bouygues Bbox"),
@@ -306,6 +323,8 @@ class BboxDriver(BaseBoxDriver):
             led_enabled=(led_lum > 0) if led_lum >= 0 else None,
             last_reboot_reason=reboot_reason,
             remote_access_enabled=remote_access_enabled,
+            dyndns_status=dyndns_status,
+            lan_ip=lan_ip,
         )
 
         wan_ip = ((wan_ip_raw.get("wan") or {}).get("ip") or {})

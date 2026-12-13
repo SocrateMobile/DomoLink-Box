@@ -88,6 +88,7 @@ class BoxDeviceInfo:
     last_reboot_reason: str | None = None
     remote_access_enabled: bool | None = None
     dyndns_status: dict[str, bool] = field(default_factory=dict)
+    lan_ip: str | None = None
 
 
 @dataclass(slots=True)
@@ -104,6 +105,8 @@ class WanStatus:
     max_up_kbps: float | None = None
     bytes_down_total: int | None = None
     bytes_up_total: int | None = None
+    dns_ok: bool | None = None
+    ping_ms: float | None = None
 
 
 @dataclass(slots=True)
@@ -235,6 +238,7 @@ class BandwidthSample:
     ts_iso: str
     down_kbps: float
     up_kbps: float
+    ping_ms: float | None = None
 
 
 @dataclass(slots=True)
@@ -395,6 +399,8 @@ class BoxSnapshot:
                 "rate_up_kbps": round(self.wan.rate_up_kbps, 1),
                 "max_down_kbps": self.wan.max_down_kbps,
                 "max_up_kbps": self.wan.max_up_kbps,
+                "dns_ok": self.wan.dns_ok,
+                "ping_ms": self.wan.ping_ms,
             },
             "wifi": {
                 "enabled": self.wifi.enabled,

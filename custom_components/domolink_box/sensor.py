@@ -189,9 +189,14 @@ SENSOR_DESCRIPTIONS: tuple[DomoLinkBoxSensorDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         suggested_display_precision=1,
         exists_fn=lambda _: True,
-        value_fn=lambda s: s.last_speedtest.latency_ms if s.last_speedtest else None,
+        value_fn=lambda s: (
+            s.wan.ping_ms
+            if s.wan.ping_ms is not None
+            else (s.last_speedtest.latency_ms if s.last_speedtest else None)
+        ),
         attrs_fn=lambda s: {
             "download_mbps": s.last_speedtest.download_mbps if s.last_speedtest else None,
+            "source": "probe" if s.wan.ping_ms is not None else ("speedtest" if s.last_speedtest else None),
         },
     ),
     DomoLinkBoxSensorDescription(

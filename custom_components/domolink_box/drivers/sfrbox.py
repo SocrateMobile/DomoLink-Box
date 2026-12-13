@@ -278,7 +278,7 @@ class SfrBoxDriver(BaseBoxDriver):
     async def async_fetch_snapshot(self) -> BoxSnapshot:
         """Fetch SFR Box state across XML methods and normalize into BoxSnapshot."""
         need_auth = bool(self.password)
-        sys_root, wan_root, ftth_root, dsl_root, wlan_root, lan_root, voip_root, nat_root = (
+        sys_root, wan_root, ftth_root, dsl_root, wlan_root, lan_root, voip_root, nat_root, lan_info_root, ddns_root = (
             await asyncio.gather(
                 self._xml_call("system.getInfo", require_auth=False),
                 self._xml_call("wan.getInfo", require_auth=False),
@@ -288,6 +288,8 @@ class SfrBoxDriver(BaseBoxDriver):
                 self._optional_xml("lan.getHostsList", require_auth=need_auth),
                 self._optional_xml("voip.getCallhistoryList", require_auth=need_auth),
                 self._optional_xml("nat.getRules", require_auth=need_auth),
+                self._optional_xml("lan.getInfo", require_auth=False),
+                self._optional_xml("ddns.getInfo", require_auth=need_auth),
             )
         )
 
@@ -304,6 +306,20 @@ class SfrBoxDriver(BaseBoxDriver):
 
         prod = str(sys_attr.get("product_id") or "SFR Box")
         reboot_reason = str(sys_attr.get("reboot_reason") or "").strip() or None
+        lan_ip: str | None = None
+        if lan_info_root is not None and lan_info_root.find("lan") is not None:
+            lan_ip = str(lan_info_root.find("lan").attrib.get("ip_addr") or "").strip() or None  # type: ignore[union-attr]
+        dyndns_status: dict[str, bool] = {}
+        if ddns_root is not None:
+            for dd_el in ddns_root.findall(".//ddns"):
+                da = dd_el.attrib
+                if str(da.get("active") or "on").lower() in ("off", "0", "false"):
+                    continue
+                host_k = str(da.get("provider") or da.get("hostname") or "").strip()
+                if host_k:
+                    st_v = str(da.get("status") or "").strip().lower()
+                    dyndns_status[host_k] = st_v in ("up", "ok", "updated", "connected", "good")
+
         device = BoxDeviceInfo(
             operator=OP_SFR,
             model_name=prod if prod.lower().startswith("sfr") else f"SFR Box ({prod})",
@@ -312,6 +328,8 @@ class SfrBoxDriver(BaseBoxDriver):
             uptime_seconds=safe_int(sys_attr.get("uptime")),
             cpu_temp_c=cpu_temp,
             last_reboot_reason=reboot_reason,
+            dyndns_status=dyndns_status,
+            lan_ip=lan_ip,
         )
 
         wan_el = wan_root.find("wan")

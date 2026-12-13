@@ -444,6 +444,7 @@ class LiveboxDriver(BaseBoxDriver):
             last_reboot_reason=last_reboot_reason,
             remote_access_enabled=remote_access_enabled,
             dyndns_status=dyndns_status,
+            lan_ip=self.host,
         )
 
         wan_data = wan_res.get("data") if isinstance(wan_res.get("data"), dict) else {}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import socket
 import time
 
@@ -76,3 +77,59 @@ async def async_run_wan_probe(session: aiohttp.ClientSession) -> SpeedTestResult
         target="cloudflare",
         ok=(latency_ms is not None or download_mbps is not None),
     )
+
+
+def is_ipv4_address(value: str | None) -> bool:
+    """Return True if value is a valid IPv4 address string."""
+    if not value:
+        return False
+    try:
+        return isinstance(ipaddress.ip_address(value.strip()), ipaddress.IPv4Address)
+    except ValueError:
+        return False
+
+
+async def _measure_tcp_ping_ms(timeout: float = 1.5) -> float | None:
+    """Measure TCP handshake RTT in ms to public anycast resolvers without ICMP."""
+    for host, port in (("1.1.1.1", 443), ("8.8.8.8", 53)):
+        try:
+            t0 = time.monotonic()
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(host, port),
+                timeout=timeout,
+            )
+            rtt = round((time.monotonic() - t0) * 1000.0, 2)
+            writer.close()
+            try:
+                await asyncio.wait_for(writer.wait_closed(), timeout=0.3)
+            except Exception:
+                pass
+            return rtt
+        except Exception:
+            continue
+    return None
+
+
+async def _check_dns_resolution(timeout: float = 1.5) -> bool:
+    """Verify local DNS resolution works."""
+    loop = asyncio.get_running_loop()
+    for hostname in ("one.one.one.one", "cloudflare.com"):
+        try:
+            res = await asyncio.wait_for(
+                loop.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM),
+                timeout=timeout,
+            )
+            if res:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def async_probe_ping_and_dns(timeout: float = 1.5) -> tuple[float | None, bool]:
+    """Run lightweight concurrent WAN ping and DNS resolution checks."""
+    ping_ms, dns_ok = await asyncio.gather(
+        _measure_tcp_ping_ms(timeout=timeout),
+        _check_dns_resolution(timeout=timeout),
+    )
+    return ping_ms, bool(dns_ok)

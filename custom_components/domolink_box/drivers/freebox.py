@@ -383,6 +383,10 @@ class FreeboxDriver(BaseBoxDriver):
             disks_raw,
             parts_raw,
             conn_cfg,
+            lan_cfg,
+            ddns_ovh,
+            ddns_noip,
+            ddns_dyndns,
         ) = await asyncio.gather(
             self._raw_request("GET", "connection/"),
             self._raw_request("GET", "system/"),
@@ -401,6 +405,10 @@ class FreeboxDriver(BaseBoxDriver):
             self._optional_get("storage/disk/"),
             self._optional_get("storage/partition/"),
             self._optional_get("connection/config/"),
+            self._optional_get("lan/config/"),
+            self._optional_get("ddns/ovh/"),
+            self._optional_get("ddns/noip/"),
+            self._optional_get("ddns/dyndns/"),
         )
 
         conn = conn_resp.get("result") or {}
@@ -434,6 +442,17 @@ class FreeboxDriver(BaseBoxDriver):
             else None
         )
         reboot_reason = str(sys_info.get("boot_reason") or sys_info.get("reboot_reason") or "").strip() or None
+        lan_ip = (
+            str(lan_cfg.get("ip") or "").strip() or None
+            if isinstance(lan_cfg, dict)
+            else None
+        )
+        dyndns_status: dict[str, bool] = {}
+        for prov_name, ddns_obj in (("OVH", ddns_ovh), ("No-IP", ddns_noip), ("DynDNS", ddns_dyndns)):
+            if isinstance(ddns_obj, dict) and ddns_obj.get("enabled"):
+                st = str(ddns_obj.get("status") or "").strip().lower()
+                label = str(ddns_obj.get("hostname") or prov_name).strip() or prov_name
+                dyndns_status[label] = st in ("ok", "updated", "connected", "up", "active", "good")
 
         device = BoxDeviceInfo(
             operator=OP_FREEBOX,
@@ -449,6 +468,8 @@ class FreeboxDriver(BaseBoxDriver):
             fan_rpm=fan_rpm,
             last_reboot_reason=reboot_reason,
             remote_access_enabled=remote_access_enabled,
+            dyndns_status=dyndns_status,
+            lan_ip=lan_ip,
         )
 
         # Freebox connection rate_down/rate_up are in bytes/sec -> convert to kbit/sec (* 8 / 1000)

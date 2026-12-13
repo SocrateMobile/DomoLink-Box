@@ -43,7 +43,7 @@ from .drivers import BaseBoxDriver, BoxAuthError, BoxDriverError
 from .local_store import DomoLinkBoxLocalStore
 from .models import BandwidthSample, BoxSnapshot, SpeedTestResult, TvPlayer, WifiRepeater
 from .network_audit import compute_network_audit
-from .network_tools import async_run_wan_probe
+from .network_tools import async_probe_ping_and_dns, async_run_wan_probe, is_ipv4_address
 from .wifi_scheduler import is_in_quiet_window
 
 _LOGGER = logging.getLogger(__name__)
@@ -219,11 +219,32 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         except Exception as err:
             raise UpdateFailed(f"Unexpected error polling {self.operator}: {err}") from err
 
+        if not snap.device.lan_ip or not is_ipv4_address(snap.device.lan_ip):
+            cfg_host = str(self.entry.data.get(CONF_HOST) or "").strip()
+            if is_ipv4_address(cfg_host):
+                snap.device.lan_ip = cfg_host
+
+        if snap.wan.connected:
+            if snap.wan.ping_ms is None or snap.wan.dns_ok is None:
+                try:
+                    probed_ping, probed_dns = await async_probe_ping_and_dns()
+                    if snap.wan.ping_ms is None:
+                        snap.wan.ping_ms = probed_ping
+                    if snap.wan.dns_ok is None:
+                        snap.wan.dns_ok = probed_dns
+                except Exception:
+                    pass
+        else:
+            snap.wan.ping_ms = None
+            if snap.wan.dns_ok is None:
+                snap.wan.dns_ok = False
+
         self._history.append(
             BandwidthSample(
                 ts_iso=snap.last_update_utc,
                 down_kbps=snap.wan.rate_down_kbps,
                 up_kbps=snap.wan.rate_up_kbps,
+                ping_ms=snap.wan.ping_ms,
             )
         )
         if len(self._history) > 240:

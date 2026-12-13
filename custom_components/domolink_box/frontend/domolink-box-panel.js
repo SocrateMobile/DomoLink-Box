@@ -120,6 +120,54 @@ function _renderBandwidthSparkline(history, accent) {
   `;
 }
 
+function _renderPingSparkline(history) {
+  const pts = (Array.isArray(history) ? history : []).filter(
+    (p) => p && p.ping_ms !== null && p.ping_ms !== undefined && !Number.isNaN(Number(p.ping_ms))
+  );
+  if (pts.length < 2) {
+    return '<div class="sub" style="padding:10px 0;">Historique ping en cours de collecte...</div>';
+  }
+  const w = 520;
+  const h = 62;
+  const vals = pts.map((p) => Number(p.ping_ms));
+  const minPing = Math.min(...vals);
+  const maxPing = Math.max(30, ...vals);
+  const avgPing = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const poly = pts
+    .map((p, i) => {
+      const x = ((i / (pts.length - 1)) * w).toFixed(1);
+      const y = (h - 6 - ((Number(p.ping_ms) / maxPing) * (h - 14))).toFixed(1);
+      return `${x},${y}`;
+    })
+    .join(" ");
+  return `
+    <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:66px;display:block;margin-top:8px;" preserveAspectRatio="none">
+      <polyline fill="none" stroke="#34d399" stroke-width="2" points="${poly}" />
+    </svg>
+    <div class="sub" style="display:flex;justify-content:space-between;margin-top:4px;flex-wrap:wrap;gap:6px;">
+      <span>Min : ${_escapeHtml(minPing.toFixed(1))} ms • Moy : ${_escapeHtml(avgPing.toFixed(1))} ms</span>
+      <span>Max : ${_escapeHtml(maxPing.toFixed(1))} ms (${pts.length} pts)</span>
+    </div>
+  `;
+}
+
+function _renderRateBar(rateKbps, maxKbps, color) {
+  const maxN = Number(maxKbps) || 0;
+  if (maxN <= 0) return "";
+  const pct = Math.min(100, Math.max(0, Math.round(((Number(rateKbps) || 0) / maxN) * 100)));
+  return `
+    <div style="margin-top:8px;">
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:#8b949e;margin-bottom:4px;">
+        <span>Utilisation</span>
+        <strong style="color:#e6edf3;">${pct} %</strong>
+      </div>
+      <div style="height:6px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;">
+        <div style="height:100%;width:${pct}%;background:${color};border-radius:999px;transition:width 0.3s ease;"></div>
+      </div>
+    </div>
+  `;
+}
+
 const TAG_ICONS = {
   camera: "📷",
   nas: "🗄️",
@@ -413,6 +461,27 @@ class DomoLinkBoxPanel extends HTMLElement {
     }
   }
 
+  _renderHaHeader() {
+    return `
+      <header class="ha-header ${this._narrow ? "force-show" : ""}">
+        <button class="menu-btn" id="btn-ha-menu" title="Menu Home Assistant" aria-label="Menu Home Assistant">☰</button>
+        <span class="ha-header-title">DomoLink Box</span>
+      </header>
+    `;
+  }
+
+  _bindHaMenu() {
+    const btnHaMenu = this.shadowRoot && this.shadowRoot.getElementById("btn-ha-menu");
+    if (btnHaMenu) {
+      btnHaMenu.onclick = (e) => {
+        e.stopPropagation();
+        this.dispatchEvent(
+          new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })
+        );
+      };
+    }
+  }
+
   _render() {
     if (!this.shadowRoot) return;
     const box = this._currentBox();
@@ -421,14 +490,38 @@ class DomoLinkBoxPanel extends HTMLElement {
 
     const styles = `
       <style>
+        *, *::before, *::after { box-sizing: border-box; }
         :host {
           display: block;
           min-height: 100vh;
+          overflow-x: hidden;
           background: radial-gradient(circle at 15% 0%, ${theme.glow}, transparent 42%), #0d1117;
           color: #e6edf3;
           font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
           --accent: ${theme.accent};
           --accent-glow: ${theme.glow};
+        }
+        .ha-header {
+          display: none;
+          align-items: center;
+          gap: 12px;
+          position: sticky;
+          top: 0;
+          z-index: 30;
+          padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 8px;
+          background: rgba(13, 17, 23, 0.92);
+          backdrop-filter: blur(12px);
+          -webkit-backdrop-filter: blur(12px);
+          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .ha-header.force-show { display: flex; }
+        .ha-header-title {
+          font-size: 17px;
+          font-weight: 600;
+          color: #f0f6fc;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
         }
         .wrap { max-width: 1240px; margin: 0 auto; padding: 24px 20px 56px; }
         .topbar {
@@ -471,23 +564,44 @@ class DomoLinkBoxPanel extends HTMLElement {
         .kpi-val { font-size: 26px; font-weight: 700; margin-top: 6px; color: #f0f6fc; }
         .kpi-meta { font-size: 12px; color: #8b949e; margin-top: 6px; }
         .pill-ok { color: #34d399; font-weight: 600; }
+        .status-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .status-pill {
+          display: inline-flex; align-items: center; gap: 5px;
+          padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+          background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .status-pill.ok { color: #34d399; border-color: rgba(52, 211, 153, 0.28); background: rgba(52, 211, 153, 0.1); }
+        .status-pill.ko { color: #f87171; border-color: rgba(248, 113, 113, 0.28); background: rgba(248, 113, 113, 0.1); }
+        .status-pill.na { color: #8b949e; }
         .menu-btn {
-          display: none; align-items: center; justify-content: center;
+          display: inline-flex; align-items: center; justify-content: center;
           width: 40px; height: 40px; padding: 0; font-size: 20px; line-height: 1;
           border-radius: 10px; flex-shrink: 0;
+          background: transparent; border: 1px solid transparent; color: #f0f6fc;
         }
-        .menu-btn.force-show { display: inline-flex; }
+        .menu-btn:hover:not(:disabled) {
+          background: rgba(255, 255, 255, 0.08);
+          border-color: rgba(255, 255, 255, 0.12);
+        }
+        .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
         @media (max-width: 870px) {
-          .menu-btn { display: inline-flex; }
+          .ha-header { display: flex; }
         }
         @media (max-width: 640px) {
           .wrap { padding: 12px 12px 44px; }
-          .topbar { padding: 12px 14px; gap: 10px; }
-          .brand { gap: 10px; }
-          h1 { font-size: 17px; }
-          .tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 4px; }
+          .topbar { padding: 12px 14px; gap: 12px; flex-direction: column; align-items: stretch; }
+          .topbar .actions { width: 100%; justify-content: space-between; }
+          .topbar .actions select { flex: 1 1 auto; min-width: 0; }
+          .brand { gap: 10px; min-width: 0; }
+          .brand > div { min-width: 0; }
+          h1 { font-size: 16px; word-break: break-word; }
+          .tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 4px; margin: 14px 0; scrollbar-width: none; }
           .tabs .tab { white-space: nowrap; flex-shrink: 0; }
-          .card { padding: 14px; overflow-x: auto; }
+          .grid { grid-template-columns: 1fr; gap: 12px; }
+          .card { padding: 14px; }
+          .ac-wrap { min-width: 0; width: 100%; flex: 1 1 100%; max-width: none; }
+          .toast { left: 12px; right: 12px; bottom: 16px; text-align: center; }
+          .modal.modal-wide { padding: 16px; max-height: 88vh; }
         }
         .pill-ko { color: #f87171; font-weight: 600; }
         table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 12px; }
@@ -550,12 +664,14 @@ class DomoLinkBoxPanel extends HTMLElement {
 
     if (!box) {
       this.shadowRoot.innerHTML = `${styles}
+        ${this._renderHaHeader()}
         <div class="wrap">
           <div class="card">
             <h1>DomoLink Box</h1>
             <p class="sub">Aucune box configurée ou données en cours de chargement...</p>
           </div>
         </div>`;
+      this._bindHaMenu();
       return;
     }
 
@@ -600,21 +716,38 @@ class DomoLinkBoxPanel extends HTMLElement {
 
     let tabContent = "";
     if (this._activeTab === "overview") {
+      const dyndnsEntries = dev.dyndns_status && typeof dev.dyndns_status === "object"
+        ? Object.entries(dev.dyndns_status)
+        : [];
+      const curPing = wan.ping_ms !== null && wan.ping_ms !== undefined
+        ? Number(wan.ping_ms)
+        : (speedtest && speedtest.latency_ms !== null && speedtest.latency_ms !== undefined ? Number(speedtest.latency_ms) : null);
+      const pingBadge = curPing === null
+        ? ""
+        : curPing < 25
+          ? '<span class="badge-link" style="color:#34d399;">Bon</span>'
+          : curPing < 60
+            ? '<span class="badge-link" style="color:#fbbf24;">Moyen</span>'
+            : '<span class="badge-link" style="color:#f87171;">Élevé</span>';
+
       tabContent = `
         <div class="grid">
           <div class="card">
             <div class="kpi-label">Lien Internet (${_escapeHtml((wan.link_type || "WAN").toUpperCase())})</div>
             <div class="kpi-val">${wan.connected ? '<span class="pill-ok">● Connecté</span>' : '<span class="pill-ko">● Hors ligne</span>'}</div>
-            <div class="kpi-meta">IPv4 : <code>${_escapeHtml(wan.ipv4_address || "—")}</code></div>
+            <div class="kpi-meta">IP Interne : <code>${_escapeHtml(dev.lan_ip || "—")}</code></div>
+            <div class="kpi-meta">IPv4 Externe : <code>${_escapeHtml(wan.ipv4_address || "—")}</code></div>
           </div>
           <div class="card">
             <div class="kpi-label">Débit Descendant (DL)</div>
             <div class="kpi-val">↓ ${_escapeHtml(_formatRate(wan.rate_down_kbps))}</div>
+            ${_renderRateBar(wan.rate_down_kbps, wan.max_down_kbps, "#34d399")}
             <div class="kpi-meta">${wan.max_down_kbps ? `Capacité max : ${_escapeHtml(_formatRate(wan.max_down_kbps))}` : "Temps réel local"}</div>
           </div>
           <div class="card">
             <div class="kpi-label">Débit Montant (UL)</div>
             <div class="kpi-val">↑ ${_escapeHtml(_formatRate(wan.rate_up_kbps))}</div>
+            ${_renderRateBar(wan.rate_up_kbps, wan.max_up_kbps, theme.accent)}
             <div class="kpi-meta">${wan.max_up_kbps ? `Capacité max : ${_escapeHtml(_formatRate(wan.max_up_kbps))}` : "Temps réel local"}</div>
           </div>
           <div class="card clickable-card" id="card-open-box-modal" title="Cliquer pour voir les appareils connectés directement à la box">
@@ -630,7 +763,7 @@ class DomoLinkBoxPanel extends HTMLElement {
         </div>
         <div class="card" style="margin-top:16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
           <div>
-            <strong>Contrôles Rapides</strong>
+            <strong>Contrôles Rapides & Services</strong>
             <div class="sub">Firmware ${_escapeHtml(dev.firmware_version || "—")} • Série ${_escapeHtml(dev.serial_or_uid || "—")}${
               dev.remote_access_enabled !== null && dev.remote_access_enabled !== undefined
                 ? ` • Accès distant : <strong style="color:${dev.remote_access_enabled ? "#f59e0b" : "#34d399"}">${dev.remote_access_enabled ? "Actif" : "Désactivé"}</strong>`
@@ -640,6 +773,19 @@ class DomoLinkBoxPanel extends HTMLElement {
                 ? ` • Dernier reboot : <strong style="color:#e6edf3">${_escapeHtml(dev.last_reboot_reason)}</strong>`
                 : ""
             }</div>
+            ${
+              dyndnsEntries.length > 0
+                ? `<div class="status-pills" style="margin-top:8px;">
+                    <span class="sub" style="margin-right:4px;">DynDNS :</span>
+                    ${dyndnsEntries
+                      .map(
+                        ([name, ok]) =>
+                          `<span class="status-pill ${ok ? "ok" : "ko"}">● ${_escapeHtml(name)} : ${ok ? "OK" : "KO"}</span>`
+                      )
+                      .join("")}
+                  </div>`
+                : ""
+            }
           </div>
           <div class="actions">
             ${
@@ -667,29 +813,31 @@ class DomoLinkBoxPanel extends HTMLElement {
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
               <div>
-                <div class="kpi-label">Diagnostic Ligne & Speedtest</div>
-                <div class="kpi-meta" style="margin-top:6px;">
-                  ${
-                    lineDiag.sfp_rx_power_dbm !== null && lineDiag.sfp_rx_power_dbm !== undefined
-                      ? `Optique RX : <strong style="color:#e6edf3">${_escapeHtml(lineDiag.sfp_rx_power_dbm)} dBm</strong>${
-                          lineDiag.sfp_tx_power_dbm !== null && lineDiag.sfp_tx_power_dbm !== undefined
-                            ? ` • TX : ${_escapeHtml(lineDiag.sfp_tx_power_dbm)} dBm`
-                            : ""
-                        }`
-                      : lineDiag.dsl_noise_down_db !== null && lineDiag.dsl_noise_down_db !== undefined
-                        ? `Marge DSL : <strong style="color:#e6edf3">${_escapeHtml(lineDiag.dsl_noise_down_db)} dB</strong> • Atténuation : ${_escapeHtml(lineDiag.dsl_attn_down_db ?? "—")} dB`
-                        : "Métriques physiques optiques/DSL non exposées par cette box"
-                  }
-                </div>
-                <div class="kpi-meta">
-                  ${
-                    speedtest
-                      ? `Dernier test : <strong style="color:#34d399">${_escapeHtml(speedtest.latency_ms ?? "—")} ms</strong> • <strong style="color:#e6edf3">${_escapeHtml(speedtest.download_mbps ?? "—")} Mb/s</strong>`
-                      : "Aucun test de débit exécuté"
-                  }
+                <div class="kpi-label">Ping / Latence & Diagnostic</div>
+                <div style="font-size:20px;font-weight:700;margin-top:4px;color:#f0f6fc;">
+                  ${curPing !== null ? `${_escapeHtml(curPing.toFixed(1))} ms` : "—"} ${pingBadge}
                 </div>
               </div>
               <button id="btn-run-speedtest" ${this._busy ? "disabled" : ""}>⚡ Tester</button>
+            </div>
+            ${_renderPingSparkline(history)}
+            <div class="kpi-meta" style="margin-top:8px;">
+              ${
+                lineDiag.sfp_rx_power_dbm !== null && lineDiag.sfp_rx_power_dbm !== undefined
+                  ? `Optique RX : <strong style="color:#e6edf3">${_escapeHtml(lineDiag.sfp_rx_power_dbm)} dBm</strong>${
+                      lineDiag.sfp_tx_power_dbm !== null && lineDiag.sfp_tx_power_dbm !== undefined
+                        ? ` • TX : ${_escapeHtml(lineDiag.sfp_tx_power_dbm)} dBm`
+                        : ""
+                    }`
+                  : lineDiag.dsl_noise_down_db !== null && lineDiag.dsl_noise_down_db !== undefined
+                    ? `Marge DSL : <strong style="color:#e6edf3">${_escapeHtml(lineDiag.dsl_noise_down_db)} dB</strong> • Atténuation : ${_escapeHtml(lineDiag.dsl_attn_down_db ?? "—")} dB`
+                    : "Métriques physiques optiques/DSL non exposées par cette box"
+              }
+              ${
+                speedtest && speedtest.download_mbps
+                  ? ` • Speedtest : <strong style="color:#e6edf3">${_escapeHtml(speedtest.download_mbps)} Mb/s</strong>`
+                  : ""
+              }
             </div>
           </div>
         </div>
@@ -756,12 +904,14 @@ class DomoLinkBoxPanel extends HTMLElement {
               <button class="flt-btn ${this._hostFilter === "all" ? "primary" : ""}" data-flt="all">Tous (${hosts.length})</button>
             </div>
           </div>
+          <div class="table-wrap">
           <table>
             <thead>
               <tr><th>Statut</th><th>Appareil</th><th>Connexion</th><th>Qualité Wi-Fi</th><th>Rattaché à</th><th>IPv4 / MAC</th><th>Actions</th></tr>
             </thead>
             <tbody id="hosts-tbody"></tbody>
           </table>
+          </div>
         </div>
       `;
     } else if (this._activeTab === "wifi") {
@@ -823,6 +973,7 @@ class DomoLinkBoxPanel extends HTMLElement {
               }
             </div>
           </div>
+          <div class="table-wrap">
           <table>
             <thead><tr><th>Type</th><th>Numéro / Contact</th><th>Date</th><th>Durée</th></tr></thead>
             <tbody>
@@ -850,6 +1001,7 @@ class DomoLinkBoxPanel extends HTMLElement {
               }
             </tbody>
           </table>
+          </div>
         </div>
       `;
     } else if (this._activeTab === "equipments") {
@@ -989,6 +1141,7 @@ class DomoLinkBoxPanel extends HTMLElement {
                 </div>`
               : ""
           }
+          <div class="table-wrap">
           <table>
             <thead><tr><th>État</th><th>Règle</th><th>Protocole</th><th>Port WAN</th><th>Cible LAN</th>${caps.supports_nat_write ? "<th></th>" : ""}</tr></thead>
             <tbody>
@@ -1014,9 +1167,11 @@ class DomoLinkBoxPanel extends HTMLElement {
               }
             </tbody>
           </table>
+          </div>
         </div>
         <div class="card">
           <strong>Baux DHCP statiques (${dhcpLeases.length})</strong>
+          <div class="table-wrap">
           <table>
             <thead><tr><th>Nom / Commentaire</th><th>Adresse IPv4</th><th>Adresse MAC</th>${caps.supports_dhcp_write ? "<th></th>" : ""}</tr></thead>
             <tbody>
@@ -1040,25 +1195,29 @@ class DomoLinkBoxPanel extends HTMLElement {
               }
             </tbody>
           </table>
+          </div>
         </div>
       `;
     }
 
     this.shadowRoot.innerHTML = `${styles}
+      ${this._renderHaHeader()}
       <div class="wrap">
         <div class="topbar">
-          <div style="display:flex;align-items:center;gap:10px;min-width:0;">
-            <button class="menu-btn ${this._narrow ? "force-show" : ""}" id="btn-ha-menu" title="Menu Home Assistant" aria-label="Menu Home Assistant">☰</button>
-            <div class="brand clickable-card" id="btn-open-box-modal" style="padding:4px 8px;border-radius:10px;" title="Cliquer pour voir les appareils connectés directement à la box">
-              ${renderHardwareSvg("box", dev.operator, dev.model_name, theme.accent, 46)}
-              <span class="badge-op">${_escapeHtml(theme.badge)}</span>
-              <div>
-                <h1>${_escapeHtml(dev.model_name || theme.label)}</h1>
-                <div class="sub">DomoLink Box • Supervision 100 % Locale (Zéro Cloud)</div>
-              </div>
+          <div class="brand clickable-card" id="btn-open-box-modal" style="padding:4px 8px;border-radius:10px;" title="Cliquer pour voir les appareils connectés directement à la box">
+            ${renderHardwareSvg("box", dev.operator, dev.model_name, theme.accent, 46)}
+            <span class="badge-op">${_escapeHtml(theme.badge)}</span>
+            <div>
+              <h1>${_escapeHtml(dev.model_name || theme.label)}</h1>
+              <div class="sub">DomoLink Box • Supervision 100 % Locale (Zéro Cloud)</div>
             </div>
           </div>
           <div class="actions">
+            <div class="status-pills">
+              <span class="status-pill ${wan.connected ? "ok" : "ko"}">● WAN</span>
+              <span class="status-pill ${wifi.enabled ? "ok" : "ko"}">● Wi-Fi</span>
+              <span class="status-pill ${wan.dns_ok === true ? "ok" : (wan.dns_ok === false ? "ko" : "na")}">● DNS ${wan.dns_ok === true ? "OK" : (wan.dns_ok === false ? "KO" : "—")}</span>
+            </div>
             ${selectorHtml}
             <button id="btn-refresh">↻ Actualiser</button>
           </div>
@@ -1122,7 +1281,7 @@ class DomoLinkBoxPanel extends HTMLElement {
               );
               return `<div class="modal-bg" id="node-modal-bg">
                 <div class="modal modal-wide">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
                     <div style="display:flex;align-items:center;gap:12px;">
                       ${modalIcon}
                       <div>
@@ -1135,6 +1294,7 @@ class DomoLinkBoxPanel extends HTMLElement {
                       <button id="btn-close-node-modal">✕ Fermer</button>
                     </div>
                   </div>
+                  <div class="table-wrap">
                   <table>
                     <thead>
                       <tr><th>Statut</th><th>Appareil</th><th>Connexion</th><th>Qualité Wi-Fi</th><th>IPv4 / MAC</th><th>Actions</th></tr>
@@ -1158,6 +1318,7 @@ class DomoLinkBoxPanel extends HTMLElement {
                       }
                     </tbody>
                   </table>
+                  </div>
                 </div>
               </div>`;
             })()
@@ -1213,15 +1374,7 @@ class DomoLinkBoxPanel extends HTMLElement {
 
   _bindEvents(box) {
     const sr = this.shadowRoot;
-    const btnHaMenu = sr.getElementById("btn-ha-menu");
-    if (btnHaMenu) {
-      btnHaMenu.onclick = (e) => {
-        e.stopPropagation();
-        this.dispatchEvent(
-          new CustomEvent("hass-toggle-menu", { bubbles: true, composed: true })
-        );
-      };
-    }
+    this._bindHaMenu();
 
     const sel = sr.getElementById("sel-box");
     if (sel) {
