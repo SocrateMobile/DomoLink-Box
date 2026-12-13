@@ -334,7 +334,7 @@ function _renderSpeedometerSvg(liveMbps, phase, serverLabel, liveLatencyMs = nul
   };
 
   const arcLen = (2 * Math.PI * r * sweepDeg) / 360;
-  const frac = phase === "ping" || phase === "idle" || phase === "server_select"
+  const frac = phase === "ping" || phase === "server_select"
     ? 0
     : _speedToGaugeFraction(liveMbps);
   const dashOffset = arcLen * (1 - frac);
@@ -378,7 +378,7 @@ function _renderSpeedometerSvg(liveMbps, phase, serverLabel, liveLatencyMs = nul
   const bgPath = arcPath(startDeg, startDeg + sweepDeg, r);
 
   return `
-    <svg id="st-gauge-svg" viewBox="0 0 340 272" style="width:100%;max-width:360px;height:auto;display:block;margin:0 auto;">
+    <svg id="st-gauge-svg" viewBox="0 0 340 286" style="width:100%;max-width:360px;height:auto;display:block;margin:0 auto;">
       <defs>
         <linearGradient id="st-grad-liquid" x1="0%" y1="100%" x2="100%" y2="0%">
           <stop offset="0%" stop-color="#ef4444" />
@@ -842,7 +842,7 @@ class DomoLinkBoxPanel extends HTMLElement {
     const phase = String(st.phase || "idle").toLowerCase();
     const liveMbps = Number(st.live_mbps) || 0;
     const liveLat = st.live_latency_ms !== null && st.live_latency_ms !== undefined ? Number(st.live_latency_ms) : null;
-    const frac = phase === "ping" || phase === "idle" || phase === "server_select"
+    const frac = phase === "ping" || phase === "server_select"
       ? 0
       : _speedToGaugeFraction(liveMbps);
     const r = 122;
@@ -1832,8 +1832,8 @@ class DomoLinkBoxPanel extends HTMLElement {
       const ulVal = latest.upload_mbps !== undefined && latest.upload_mbps !== null ? Number(latest.upload_mbps) : null;
       const idlePing = latest.latency_ms ?? latest.ping_ms ?? null;
       const jitterVal = latest.jitter_ms ?? null;
-      const loadedDl = latest.loaded_ping_down_ms ?? latest.ping_dl_ms ?? null;
-      const loadedUl = latest.loaded_ping_up_ms ?? latest.ping_ul_ms ?? null;
+      const loadedDl = latest.loaded_latency_dl_ms ?? latest.loaded_ping_down_ms ?? latest.ping_dl_ms ?? null;
+      const loadedUl = latest.loaded_latency_ul_ms ?? latest.loaded_ping_up_ms ?? latest.ping_ul_ms ?? null;
       const lossVal = latest.packet_loss_pct ?? latest.packet_loss ?? null;
       const bb = _assessBufferbloat(latest.bufferbloat_grade, idlePing, loadedDl, loadedUl);
 
