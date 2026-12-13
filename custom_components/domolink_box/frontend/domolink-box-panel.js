@@ -992,20 +992,22 @@ class DomoLinkBoxPanel extends HTMLElement {
         }
         .wrap { max-width: 1240px; margin: 0 auto; padding: 24px 20px 56px; }
         .topbar {
-          display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-          gap: 16px; padding: 18px 22px; border-radius: 16px;
+          display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between;
+          gap: 12px; padding: 12px 18px; border-radius: 16px;
           background: rgba(22, 27, 34, 0.78); backdrop-filter: blur(14px);
           border: 1px solid rgba(255, 255, 255, 0.08);
           box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
         }
-        .brand { display: flex; align-items: center; gap: 14px; }
+        .brand { display: flex; align-items: center; gap: 12px; flex: 0 1 auto; min-width: 0; }
         .badge-op {
-          padding: 5px 11px; border-radius: 999px; font-size: 11px; font-weight: 700;
-          letter-spacing: 0.08em; background: var(--accent); color: #fff;
+          padding: 4px 10px; border-radius: 999px; font-size: 10px; font-weight: 700;
+          letter-spacing: 0.08em; background: var(--accent); color: #fff; flex-shrink: 0;
         }
-        h1 { margin: 0; font-size: 20px; font-weight: 700; color: #f0f6fc; }
-        .sub { font-size: 12px; color: #8b949e; margin-top: 2px; }
-        .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        h1 { margin: 0; font-size: 18px; font-weight: 700; color: #f0f6fc; white-space: nowrap; }
+        .sub { font-size: 11px; color: #8b949e; margin-top: 2px; }
+        .actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; }
+        .actions button, .actions select { flex-shrink: 0; }
+        .topbar #btn-refresh { padding: 6px 11px; font-size: 12px; }
         select, input[type="search"] {
           background: #0d1117; color: #e6edf3; border: 1px solid rgba(255, 255, 255, 0.14);
           border-radius: 10px; padding: 8px 12px; font-size: 13px; outline: none;
@@ -1169,8 +1171,8 @@ class DomoLinkBoxPanel extends HTMLElement {
           color: #f0f6fc;
         }
         .st-glass-badge-sm {
-          display: inline-flex; align-items: center; gap: 4px;
-          padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+          display: inline-flex; align-items: center; gap: 3px;
+          padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 700; line-height: 1.3;
           background: linear-gradient(135deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.04));
           backdrop-filter: blur(10px) saturate(160%);
           -webkit-backdrop-filter: blur(10px) saturate(160%);
@@ -1178,11 +1180,16 @@ class DomoLinkBoxPanel extends HTMLElement {
           box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20);
           color: #f0f6fc; white-space: nowrap;
         }
+        .topbar .status-pill { padding: 2px 7px; font-size: 10px; line-height: 1.3; gap: 4px; white-space: nowrap; }
         .topbar-badges-wrap {
-          display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
+          display: flex; flex-direction: column; align-items: flex-end; gap: 4px; min-width: 0;
         }
-        @media (max-width: 900px) {
+        .topbar-badges-wrap .status-pills { gap: 4px; justify-content: flex-end; flex-wrap: nowrap; }
+        @media (max-width: 1080px) {
+          .topbar { flex-wrap: wrap; }
+          .actions { flex-wrap: wrap; }
           .topbar-badges-wrap { align-items: flex-start; width: 100%; }
+          .topbar-badges-wrap .status-pills { flex-wrap: wrap; justify-content: flex-start; }
         }
         .st-go-btn {
           min-width: 210px; padding: 13px 28px; border-radius: 999px;
