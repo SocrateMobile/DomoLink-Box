@@ -1168,6 +1168,22 @@ class DomoLinkBoxPanel extends HTMLElement {
           box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
           color: #f0f6fc;
         }
+        .st-glass-badge-sm {
+          display: inline-flex; align-items: center; gap: 4px;
+          padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+          background: linear-gradient(135deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.04));
+          backdrop-filter: blur(10px) saturate(160%);
+          -webkit-backdrop-filter: blur(10px) saturate(160%);
+          border: 1px solid rgba(255, 255, 255, 0.18);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20);
+          color: #f0f6fc; white-space: nowrap;
+        }
+        .topbar-badges-wrap {
+          display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
+        }
+        @media (max-width: 900px) {
+          .topbar-badges-wrap { align-items: flex-start; width: 100%; }
+        }
         .st-go-btn {
           min-width: 210px; padding: 13px 28px; border-radius: 999px;
           font-size: 15px; font-weight: 700; letter-spacing: 0.04em;
@@ -1229,6 +1245,11 @@ class DomoLinkBoxPanel extends HTMLElement {
       (h) => h.active && h.parent_node_id && h.parent_node_id !== "gateway"
     ).length;
 
+    const hasOptic = lineDiag.sfp_rx_power_dbm !== null && lineDiag.sfp_rx_power_dbm !== undefined;
+    const hasDsl = !hasOptic && lineDiag.dsl_noise_down_db !== null && lineDiag.dsl_noise_down_db !== undefined;
+    const opticQual = hasOptic ? _assessOpticalQuality(lineDiag.sfp_rx_power_dbm, lineDiag.sfp_tx_power_dbm) : null;
+    const dslQual = hasDsl ? _assessDslQuality(lineDiag.dsl_noise_down_db) : null;
+
     const selectorHtml = this._boxes.length > 1
       ? `<select id="sel-box">${this._boxes
           .map(
@@ -1252,11 +1273,6 @@ class DomoLinkBoxPanel extends HTMLElement {
       const pingBadge = curPing === null
         ? ""
         : `<span class="qual-badge" style="color:${pingQual.color};margin-left:6px;">${_escapeHtml(pingQual.label)}</span>`;
-
-      const hasOptic = lineDiag.sfp_rx_power_dbm !== null && lineDiag.sfp_rx_power_dbm !== undefined;
-      const hasDsl = !hasOptic && lineDiag.dsl_noise_down_db !== null && lineDiag.dsl_noise_down_db !== undefined;
-      const opticQual = hasOptic ? _assessOpticalQuality(lineDiag.sfp_rx_power_dbm, lineDiag.sfp_tx_power_dbm) : null;
-      const dslQual = hasDsl ? _assessDslQuality(lineDiag.dsl_noise_down_db) : null;
 
       // 4 badges supplémentaires : Qualité Wi-Fi globale, Santé Box, Sécurité LAN (+ Jitter/Perte dans Speedtest)
       const wifiSignals = hosts
@@ -1404,42 +1420,6 @@ class DomoLinkBoxPanel extends HTMLElement {
                         <div class="qual-hint">${_escapeHtml(dslQual.hint)}</div>
                       </div>`
                     : "Métriques physiques optiques/DSL non exposées par cette box"
-              }
-              ${
-                speedtest && (speedtest.download_mbps || speedtest.upload_mbps || speedtest.latency_ms)
-                  ? `<div class="st-glass-badges" style="justify-content:flex-start;margin-top:8px;">
-                      ${
-                        speedtest.download_mbps !== null && speedtest.download_mbps !== undefined
-                          ? `<span class="st-glass-badge" style="border-color:rgba(52,211,153,0.45);"><span style="color:#34d399;">↓ DL</span> ${_escapeHtml(Number(speedtest.download_mbps).toFixed(1))} Mb/s</span>`
-                          : ""
-                      }
-                      ${
-                        speedtest.upload_mbps !== null && speedtest.upload_mbps !== undefined
-                          ? `<span class="st-glass-badge" style="border-color:rgba(192,132,252,0.45);"><span style="color:#c084fc;">↑ UL</span> ${_escapeHtml(Number(speedtest.upload_mbps).toFixed(1))} Mb/s</span>`
-                          : ""
-                      }
-                      ${
-                        (speedtest.latency_ms ?? speedtest.ping_ms) !== null && (speedtest.latency_ms ?? speedtest.ping_ms) !== undefined
-                          ? `<span class="st-glass-badge" style="border-color:rgba(56,189,248,0.45);"><span style="color:#38bdf8;">⏱ Ping</span> ${_escapeHtml(Number(speedtest.latency_ms ?? speedtest.ping_ms).toFixed(1))} ms</span>`
-                          : ""
-                      }
-                      ${
-                        speedtest.bufferbloat_grade
-                          ? `<span class="st-glass-badge" style="border-color:rgba(251,191,36,0.45);"><span>⚡ Grade</span> ${_escapeHtml(speedtest.bufferbloat_grade)}</span>`
-                          : ""
-                      }
-                      ${
-                        speedtest.jitter_ms !== null && speedtest.jitter_ms !== undefined
-                          ? `<span class="st-glass-badge" style="border-color:rgba(56,189,248,0.45);"><span style="color:#38bdf8;">〰️ Jitter</span> ${_escapeHtml(Number(speedtest.jitter_ms).toFixed(1))} ms</span>`
-                          : ""
-                      }
-                      ${
-                        speedtest.packet_loss_pct !== null && speedtest.packet_loss_pct !== undefined
-                          ? `<span class="st-glass-badge" style="border-color:${Number(speedtest.packet_loss_pct) > 0 ? "rgba(248,113,113,0.45)" : "rgba(52,211,153,0.45)"};"><span style="color:${Number(speedtest.packet_loss_pct) > 0 ? "#f87171" : "#34d399"};">📦 Perte</span> ${_escapeHtml(Number(speedtest.packet_loss_pct).toFixed(1))}%</span>`
-                          : ""
-                      }
-                    </div>`
-                  : ""
               }
             </div>
           </div>
@@ -1985,11 +1965,59 @@ class DomoLinkBoxPanel extends HTMLElement {
               <div class="sub">DomoLink Box • Supervision 100 % Locale (Zéro Cloud)</div>
             </div>
           </div>
-          <div class="actions">
-            <div class="status-pills">
-              <span class="status-pill ${wan.connected ? "ok" : "ko"}">● WAN</span>
-              <span class="status-pill ${wifi.enabled ? "ok" : "ko"}">● Wi-Fi</span>
-              <span class="status-pill ${wan.dns_ok === true ? "ok" : (wan.dns_ok === false ? "ko" : "na")}">● DNS ${wan.dns_ok === true ? "OK" : (wan.dns_ok === false ? "KO" : "—")}</span>
+          <div class="actions" style="align-items:center;">
+            <div class="topbar-badges-wrap">
+              <div class="status-pills">
+                <span class="status-pill ${wan.connected ? "ok" : "ko"}">● WAN</span>
+                <span class="status-pill ${wifi.enabled ? "ok" : "ko"}">● Wi-Fi</span>
+                <span class="status-pill ${wan.dns_ok === true ? "ok" : (wan.dns_ok === false ? "ko" : "na")}">● DNS ${wan.dns_ok === true ? "OK" : (wan.dns_ok === false ? "KO" : "—")}</span>
+                ${
+                  opticQual
+                    ? `<span class="st-glass-badge-sm" style="border-color:${opticQual.color}66;"><span style="color:${opticQual.color};">Rx ${_escapeHtml(opticQual.label)}</span></span>`
+                    : (dslQual ? `<span class="st-glass-badge-sm" style="border-color:${dslQual.color}66;"><span style="color:${dslQual.color};">DSL ${_escapeHtml(dslQual.label)}</span></span>` : "")
+                }
+                ${
+                  opticQual && opticQual.txStatus
+                    ? `<span class="st-glass-badge-sm" style="border-color:${opticQual.txColor}66;"><span style="color:${opticQual.txColor};">${_escapeHtml(opticQual.txStatus)}</span></span>`
+                    : ""
+                }
+              </div>
+              ${
+                speedtest && (speedtest.download_mbps || speedtest.upload_mbps || speedtest.latency_ms)
+                  ? `<div class="status-pills">
+                      ${
+                        speedtest.download_mbps !== null && speedtest.download_mbps !== undefined
+                          ? `<span class="st-glass-badge-sm" style="border-color:rgba(52,211,153,0.45);"><span style="color:#34d399;">↓ DL</span> ${_escapeHtml(Number(speedtest.download_mbps).toFixed(1))} Mb/s</span>`
+                          : ""
+                      }
+                      ${
+                        speedtest.upload_mbps !== null && speedtest.upload_mbps !== undefined
+                          ? `<span class="st-glass-badge-sm" style="border-color:rgba(192,132,252,0.45);"><span style="color:#c084fc;">↑ UL</span> ${_escapeHtml(Number(speedtest.upload_mbps).toFixed(1))} Mb/s</span>`
+                          : ""
+                      }
+                      ${
+                        (speedtest.latency_ms ?? speedtest.ping_ms) !== null && (speedtest.latency_ms ?? speedtest.ping_ms) !== undefined
+                          ? `<span class="st-glass-badge-sm" style="border-color:rgba(56,189,248,0.45);"><span style="color:#38bdf8;">⏱ Ping</span> ${_escapeHtml(Number(speedtest.latency_ms ?? speedtest.ping_ms).toFixed(1))} ms</span>`
+                          : ""
+                      }
+                      ${
+                        speedtest.bufferbloat_grade
+                          ? `<span class="st-glass-badge-sm" style="border-color:rgba(251,191,36,0.45);"><span>⚡ Grade</span> ${_escapeHtml(speedtest.bufferbloat_grade)}</span>`
+                          : ""
+                      }
+                      ${
+                        speedtest.jitter_ms !== null && speedtest.jitter_ms !== undefined
+                          ? `<span class="st-glass-badge-sm" style="border-color:rgba(56,189,248,0.45);"><span style="color:#38bdf8;">〰️ Jitter</span> ${_escapeHtml(Number(speedtest.jitter_ms).toFixed(1))} ms</span>`
+                          : ""
+                      }
+                      ${
+                        speedtest.packet_loss_pct !== null && speedtest.packet_loss_pct !== undefined
+                          ? `<span class="st-glass-badge-sm" style="border-color:${Number(speedtest.packet_loss_pct) > 0 ? "rgba(248,113,113,0.45)" : "rgba(52,211,153,0.45)"};"><span style="color:${Number(speedtest.packet_loss_pct) > 0 ? "#f87171" : "#34d399"};">📦 Perte</span> ${_escapeHtml(Number(speedtest.packet_loss_pct).toFixed(1))}%</span>`
+                          : ""
+                      }
+                    </div>`
+                  : ""
+              }
             </div>
             ${selectorHtml}
             <button id="btn-refresh">↻ Actualiser</button>
