@@ -224,12 +224,18 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                     selected = next((s for s in servers if s.id == sid), None)
 
             server_dict = asdict(selected) if selected is not None else None
+            live_dl: float | None = None
+            live_ul: float | None = None
+            live_ping: float | None = None
             self.speedtest_progress = {
                 "running": True,
                 "phase": "server_select",
                 "progress_pct": 0,
                 "live_mbps": None,
                 "live_latency_ms": None,
+                "download_mbps": None,
+                "upload_mbps": None,
+                "ping_ms": None,
                 "server": server_dict,
             }
 
@@ -239,12 +245,22 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                 live_mbps: float | None,
                 live_latency_ms: float | None,
             ) -> None:
+                nonlocal live_dl, live_ul, live_ping
+                if phase == "ping" and live_latency_ms is not None:
+                    live_ping = live_latency_ms
+                elif phase == "download" and live_mbps is not None:
+                    live_dl = live_mbps
+                elif phase == "upload" and live_mbps is not None:
+                    live_ul = live_mbps
                 self.speedtest_progress = {
                     "running": True,
                     "phase": phase,
                     "progress_pct": progress_pct,
                     "live_mbps": live_mbps,
                     "live_latency_ms": live_latency_ms,
+                    "download_mbps": live_dl,
+                    "upload_mbps": live_ul,
+                    "ping_ms": live_ping,
                     "server": self.speedtest_progress.get("server"),
                 }
 
@@ -271,6 +287,9 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                     "progress_pct": 100 if res is not None else self.speedtest_progress.get("progress_pct", 0),
                     "live_mbps": res.download_mbps if res is not None else None,
                     "live_latency_ms": res.latency_ms if res is not None else None,
+                    "download_mbps": res.download_mbps if res is not None else live_dl,
+                    "upload_mbps": res.upload_mbps if res is not None else live_ul,
+                    "ping_ms": res.latency_ms if res is not None else live_ping,
                     "server": (
                         {
                             "id": res.server_id,

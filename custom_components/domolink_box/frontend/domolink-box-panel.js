@@ -314,7 +314,7 @@ function _renderSpeedtestSparkline(samples, color) {
   `;
 }
 
-function _renderSpeedometerSvg(liveMbps, phase, serverLabel) {
+function _renderSpeedometerSvg(liveMbps, phase, serverLabel, liveLatencyMs = null) {
   const cx = 170;
   const cy = 165;
   const r = 122;
@@ -334,14 +334,17 @@ function _renderSpeedometerSvg(liveMbps, phase, serverLabel) {
   };
 
   const arcLen = (2 * Math.PI * r * sweepDeg) / 360;
-  const frac = phase === "ping" || phase === "idle" ? 0 : _speedToGaugeFraction(liveMbps);
+  const frac = phase === "ping" || phase === "idle" || phase === "server_select"
+    ? 0
+    : _speedToGaugeFraction(liveMbps);
   const dashOffset = arcLen * (1 - frac);
   const needleDeg = startDeg + frac * sweepDeg;
   const color = _speedColor(liveMbps, phase);
-  const strokePaint = phase === "upload" ? "url(#st-grad-ul)" : color;
+  const strokePaint = "url(#st-grad-liquid)";
 
   const phaseLabels = {
     idle: "PRÊT",
+    server_select: "SERVEUR",
     ping: "PING",
     download: "DOWNLOAD",
     upload: "UPLOAD",
@@ -349,11 +352,15 @@ function _renderSpeedometerSvg(liveMbps, phase, serverLabel) {
     error: "ERREUR",
   };
   const phaseText = phaseLabels[phase] || "PRÊT";
-  const displayVal = Number(liveMbps) >= 100
-    ? Number(liveMbps).toFixed(0)
-    : Number(liveMbps) > 0
-      ? Number(liveMbps).toFixed(1)
-      : "0.0";
+  const isPingPhase = phase === "ping";
+  const displayVal = isPingPhase && liveLatencyMs !== null && liveLatencyMs !== undefined
+    ? Number(liveLatencyMs).toFixed(1)
+    : Number(liveMbps) >= 100
+      ? Number(liveMbps).toFixed(0)
+      : Number(liveMbps) > 0
+        ? Number(liveMbps).toFixed(1)
+        : "0.0";
+  const displayUnit = isPingPhase ? "ms" : "Mb/s";
 
   const ticksSvg = SPEEDTEST_TICKS.map((val, i) => {
     const t = i / (SPEEDTEST_TICKS.length - 1);
@@ -364,7 +371,7 @@ function _renderSpeedometerSvg(liveMbps, phase, serverLabel) {
     const label = val >= 1000 ? `${(val / 1000).toFixed(val === 2500 ? 1 : 0)}G` : String(val);
     return `
       <line x1="${tx1.toFixed(1)}" y1="${ty1.toFixed(1)}" x2="${tx2.toFixed(1)}" y2="${ty2.toFixed(1)}" stroke="rgba(255,255,255,0.28)" stroke-width="2" stroke-linecap="round" />
-      <text x="${lx.toFixed(1)}" y="${(ly + 4).toFixed(1)}" text-anchor="middle" fill="#8b949e" font-size="11" font-weight="600">${label}</text>
+      <text x="${lx.toFixed(1)}" y="${(ly + 4).toFixed(1)}" text-anchor="middle" fill="#9fb0c3" font-size="11" font-weight="600">${label}</text>
     `;
   }).join("");
 
@@ -373,33 +380,45 @@ function _renderSpeedometerSvg(liveMbps, phase, serverLabel) {
   return `
     <svg id="st-gauge-svg" viewBox="0 0 340 272" style="width:100%;max-width:360px;height:auto;display:block;margin:0 auto;">
       <defs>
-        <linearGradient id="st-grad-ul" x1="0%" y1="100%" x2="100%" y2="0%">
-          <stop offset="0%" stop-color="#8b5cf6" />
-          <stop offset="100%" stop-color="#ec4899" />
+        <linearGradient id="st-grad-liquid" x1="0%" y1="100%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#ef4444" />
+          <stop offset="28%" stop-color="#f97316" />
+          <stop offset="52%" stop-color="#eab308" />
+          <stop offset="76%" stop-color="#22d3ee" />
+          <stop offset="100%" stop-color="#34d399" />
+        </linearGradient>
+        <linearGradient id="st-grad-glass-sheen" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="rgba(255,255,255,0.55)" />
+          <stop offset="50%" stop-color="rgba(255,255,255,0.12)" />
+          <stop offset="100%" stop-color="rgba(255,255,255,0.02)" />
         </linearGradient>
         <filter id="st-glow" x="-20%" y="-20%" width="140%" height="140%">
-          <feGaussianBlur stdDeviation="4" result="blur" />
+          <feGaussianBlur stdDeviation="5" result="blur" />
           <feMerge>
             <feMergeNode in="blur" />
             <feMergeNode in="SourceGraphic" />
           </feMerge>
         </filter>
       </defs>
-      <path d="${bgPath}" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="14" stroke-linecap="round" />
-      <path id="st-arc-active" d="${bgPath}" fill="none" stroke="${strokePaint}" stroke-width="14" stroke-linecap="round"
+      <circle cx="${cx}" cy="${cy}" r="${r + 14}" fill="rgba(255,255,255,0.025)" stroke="rgba(255,255,255,0.10)" stroke-width="1" />
+      <path d="${bgPath}" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="16" stroke-linecap="round" />
+      <path id="st-arc-active" d="${bgPath}" fill="none" stroke="${strokePaint}" stroke-width="16" stroke-linecap="round"
         stroke-dasharray="${arcLen.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}" filter="url(#st-glow)"
-        style="transition: stroke-dashoffset 0.22s ease-out, stroke 0.25s ease;" />
+        style="transition: stroke-dashoffset 0.22s ease-out;" />
+      <path id="st-arc-sheen" d="${bgPath}" fill="none" stroke="url(#st-grad-glass-sheen)" stroke-width="6" stroke-linecap="round"
+        stroke-dasharray="${arcLen.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}"
+        style="transition: stroke-dashoffset 0.22s ease-out; pointer-events:none;" />
       ${ticksSvg}
       <g id="st-needle" style="transform: rotate(${needleDeg.toFixed(2)}deg); transform-origin: ${cx}px ${cy}px; transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);">
-        <polygon points="${cx},${cy - 4} ${cx + r - 18},${cy} ${cx},${cy + 4} ${cx - 14},${cy}" fill="#f0f6fc" opacity="0.92" />
-        <circle cx="${cx}" cy="${cy}" r="8" fill="#161b22" stroke="${color}" stroke-width="3" />
+        <polygon points="${cx},${cy - 4} ${cx + r - 18},${cy} ${cx},${cy + 4} ${cx - 14},${cy}" fill="#f0f6fc" opacity="0.95" />
+        <circle cx="${cx}" cy="${cy}" r="9" fill="rgba(22,27,34,0.85)" stroke="${color}" stroke-width="3" />
       </g>
       <g transform="translate(${cx}, ${cy + 38})">
-        <rect id="st-phase-bg" x="-44" y="-22" width="88" height="20" rx="10" fill="rgba(255,255,255,0.08)" stroke="${color}" stroke-opacity="0.45" />
+        <rect id="st-phase-bg" x="-48" y="-22" width="96" height="20" rx="10" fill="rgba(255,255,255,0.10)" stroke="${color}" stroke-opacity="0.55" />
         <text id="st-phase-text" x="0" y="-8" text-anchor="middle" fill="${color}" font-size="10" font-weight="700" letter-spacing="0.08em">${_escapeHtml(phaseText)}</text>
       </g>
       <text id="st-live-val" x="${cx}" y="${cy + 74}" text-anchor="middle" fill="#f0f6fc" font-size="34" font-weight="800" style="font-variant-numeric:tabular-nums;">${_escapeHtml(displayVal)}</text>
-      <text x="${cx}" y="${cy + 92}" text-anchor="middle" fill="#8b949e" font-size="12" font-weight="600">Mb/s</text>
+      <text id="st-live-unit" x="${cx}" y="${cy + 92}" text-anchor="middle" fill="#9fb0c3" font-size="12" font-weight="600">${_escapeHtml(displayUnit)}</text>
       <text id="st-server-label" x="${cx}" y="${cy + 108}" text-anchor="middle" fill="#8b949e" font-size="11">${_escapeHtml(serverLabel || "")}</text>
     </svg>
   `;
@@ -773,16 +792,22 @@ class DomoLinkBoxPanel extends HTMLElement {
           entry_id: entryId,
         });
         if (!st || typeof st !== "object") return;
-        if (st.active) sawActive = true;
-        this._speedtestStatus = st;
-        const phase = String(st.phase || "idle").toLowerCase();
-        const mbps = Number(st.live_mbps) || 0;
+        const prog = (st.progress && typeof st.progress === "object") ? st.progress : st;
+        const isRunning = Boolean(prog.running ?? st.active);
+        if (isRunning) sawActive = true;
+        this._speedtestStatus = {
+          active: isRunning,
+          ...prog,
+          ...(st.last_speedtest && !isRunning ? st.last_speedtest : {}),
+        };
+        const phase = String(prog.phase || "idle").toLowerCase();
+        const mbps = Number(prog.live_mbps) || 0;
         if ((phase === "download" || phase === "upload") && mbps >= 0) {
           this._speedtestSamples.push(mbps);
           if (this._speedtestSamples.length > 60) this._speedtestSamples.shift();
         }
         this._updateSpeedtestGaugeDom();
-        if (phase === "done" || phase === "error" || (sawActive && st.active === false)) {
+        if (phase === "done" || phase === "error" || (sawActive && !isRunning)) {
           await finishTest(phase === "error" ? "Speedtest interrompu" : "Speedtest terminé");
         }
       } catch (_err) {
@@ -816,18 +841,25 @@ class DomoLinkBoxPanel extends HTMLElement {
     const st = this._speedtestStatus || {};
     const phase = String(st.phase || "idle").toLowerCase();
     const liveMbps = Number(st.live_mbps) || 0;
-    const frac = phase === "ping" || phase === "idle" ? 0 : _speedToGaugeFraction(liveMbps);
+    const liveLat = st.live_latency_ms !== null && st.live_latency_ms !== undefined ? Number(st.live_latency_ms) : null;
+    const frac = phase === "ping" || phase === "idle" || phase === "server_select"
+      ? 0
+      : _speedToGaugeFraction(liveMbps);
     const r = 122;
     const arcLen = (2 * Math.PI * r * 240) / 360;
     const dashOffset = arcLen * (1 - frac);
     const needleDeg = 150 + frac * 240;
     const color = _speedColor(liveMbps, phase);
-    const strokePaint = phase === "upload" ? "url(#st-grad-ul)" : color;
+    const strokePaint = "url(#st-grad-liquid)";
 
     const arcEl = sr.getElementById("st-arc-active");
     if (arcEl) {
       arcEl.setAttribute("stroke", strokePaint);
       arcEl.setAttribute("stroke-dashoffset", dashOffset.toFixed(2));
+    }
+    const sheenEl = sr.getElementById("st-arc-sheen");
+    if (sheenEl) {
+      sheenEl.setAttribute("stroke-dashoffset", dashOffset.toFixed(2));
     }
     const needleEl = sr.getElementById("st-needle");
     if (needleEl) {
@@ -836,11 +868,19 @@ class DomoLinkBoxPanel extends HTMLElement {
       if (hub) hub.setAttribute("stroke", color);
     }
     const valEl = sr.getElementById("st-live-val");
+    const unitEl = sr.getElementById("st-live-unit");
     if (valEl) {
-      valEl.textContent = liveMbps >= 100 ? liveMbps.toFixed(0) : liveMbps > 0 ? liveMbps.toFixed(1) : "0.0";
+      if (phase === "ping" && liveLat !== null) {
+        valEl.textContent = liveLat.toFixed(1);
+        if (unitEl) unitEl.textContent = "ms";
+      } else {
+        valEl.textContent = liveMbps >= 100 ? liveMbps.toFixed(0) : liveMbps > 0 ? liveMbps.toFixed(1) : "0.0";
+        if (unitEl) unitEl.textContent = "Mb/s";
+      }
     }
     const phaseLabels = {
       idle: "PRÊT",
+      server_select: "SERVEUR",
       ping: "PING",
       download: "DOWNLOAD",
       upload: "UPLOAD",
@@ -862,6 +902,25 @@ class DomoLinkBoxPanel extends HTMLElement {
         ? st.server
         : `${st.server.sponsor || ""}${st.server.name ? ` • ${st.server.name}` : ""}`;
       if (sName) srvEl.textContent = sName;
+    }
+    const dlBadge = sr.getElementById("st-live-dl");
+    if (dlBadge) {
+      const dl = st.download_mbps ?? (phase === "download" ? liveMbps : null);
+      dlBadge.textContent = dl !== null && dl !== undefined ? `${Number(dl).toFixed(1)} Mb/s` : "—";
+    }
+    const ulBadge = sr.getElementById("st-live-ul");
+    if (ulBadge) {
+      const ul = st.upload_mbps ?? (phase === "upload" ? liveMbps : null);
+      ulBadge.textContent = ul !== null && ul !== undefined ? `${Number(ul).toFixed(1)} Mb/s` : "—";
+    }
+    const pingBadgeEl = sr.getElementById("st-live-ping");
+    if (pingBadgeEl) {
+      const pg = st.ping_ms ?? st.latency_ms ?? (phase === "ping" ? liveLat : null);
+      pingBadgeEl.textContent = pg !== null && pg !== undefined ? `${Number(pg).toFixed(1)} ms` : "—";
+    }
+    const latBadgeEl = sr.getElementById("st-live-lat");
+    if (latBadgeEl && liveLat !== null) {
+      latBadgeEl.textContent = `${liveLat.toFixed(1)} ms`;
     }
     const sparkWrap = sr.getElementById("st-sparkline-wrap");
     if (sparkWrap) {
@@ -1088,8 +1147,26 @@ class DomoLinkBoxPanel extends HTMLElement {
         }
         .st-server-bar select { flex: 1 1 320px; min-width: 220px; }
         .st-hero {
-          display: flex; flex-direction: column; align-items: center; gap: 12px;
-          padding: 22px 20px; margin-top: 16px;
+          display: flex; flex-direction: column; align-items: center; gap: 14px;
+          padding: 24px 20px; margin-top: 16px; position: relative; overflow: hidden;
+          background: linear-gradient(145deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.03));
+          backdrop-filter: blur(22px) saturate(180%);
+          -webkit-backdrop-filter: blur(22px) saturate(180%);
+          border: 1px solid rgba(255, 255, 255, 0.20);
+          box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.28), inset 0 -1px 12px rgba(0, 0, 0, 0.25), 0 18px 42px rgba(0, 0, 0, 0.45);
+        }
+        .st-glass-badges {
+          display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;
+        }
+        .st-glass-badge {
+          display: inline-flex; align-items: center; gap: 6px;
+          padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 700;
+          background: linear-gradient(135deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.04));
+          backdrop-filter: blur(12px) saturate(160%);
+          -webkit-backdrop-filter: blur(12px) saturate(160%);
+          border: 1px solid rgba(255, 255, 255, 0.18);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+          color: #f0f6fc;
         }
         .st-go-btn {
           min-width: 210px; padding: 13px 28px; border-radius: 999px;
@@ -1304,8 +1381,29 @@ class DomoLinkBoxPanel extends HTMLElement {
                     : "Métriques physiques optiques/DSL non exposées par cette box"
               }
               ${
-                speedtest && speedtest.download_mbps
-                  ? `<div style="margin-top:4px;">Speedtest : <strong style="color:#e6edf3">${_escapeHtml(speedtest.download_mbps)} Mb/s</strong></div>`
+                speedtest && (speedtest.download_mbps || speedtest.upload_mbps || speedtest.latency_ms)
+                  ? `<div class="st-glass-badges" style="justify-content:flex-start;margin-top:8px;">
+                      ${
+                        speedtest.download_mbps !== null && speedtest.download_mbps !== undefined
+                          ? `<span class="st-glass-badge" style="border-color:rgba(52,211,153,0.45);"><span style="color:#34d399;">↓ DL</span> ${_escapeHtml(Number(speedtest.download_mbps).toFixed(1))} Mb/s</span>`
+                          : ""
+                      }
+                      ${
+                        speedtest.upload_mbps !== null && speedtest.upload_mbps !== undefined
+                          ? `<span class="st-glass-badge" style="border-color:rgba(192,132,252,0.45);"><span style="color:#c084fc;">↑ UL</span> ${_escapeHtml(Number(speedtest.upload_mbps).toFixed(1))} Mb/s</span>`
+                          : ""
+                      }
+                      ${
+                        (speedtest.latency_ms ?? speedtest.ping_ms) !== null && (speedtest.latency_ms ?? speedtest.ping_ms) !== undefined
+                          ? `<span class="st-glass-badge" style="border-color:rgba(56,189,248,0.45);"><span style="color:#38bdf8;">⏱ Ping</span> ${_escapeHtml(Number(speedtest.latency_ms ?? speedtest.ping_ms).toFixed(1))} ms</span>`
+                          : ""
+                      }
+                      ${
+                        speedtest.bufferbloat_grade
+                          ? `<span class="st-glass-badge" style="border-color:rgba(251,191,36,0.45);"><span>⚡ Grade</span> ${_escapeHtml(speedtest.bufferbloat_grade)}</span>`
+                          : ""
+                      }
+                    </div>`
                   : ""
               }
             </div>
@@ -1736,7 +1834,13 @@ class DomoLinkBoxPanel extends HTMLElement {
         </div>
 
         <div class="card st-hero">
-          ${_renderSpeedometerSvg(liveMbps, stPhase, activeServerLabel)}
+          ${_renderSpeedometerSvg(liveMbps, stPhase, activeServerLabel, activeSt.live_latency_ms ?? null)}
+          <div class="st-glass-badges" id="st-live-badges">
+            <span class="st-glass-badge" style="border-color:rgba(52,211,153,0.45);"><span style="color:#34d399;">↓ Download</span> <span id="st-live-dl">${dlVal !== null ? `${_escapeHtml(dlVal.toFixed(1))} Mb/s` : "—"}</span></span>
+            <span class="st-glass-badge" style="border-color:rgba(192,132,252,0.45);"><span style="color:#c084fc;">↑ Upload</span> <span id="st-live-ul">${ulVal !== null ? `${_escapeHtml(ulVal.toFixed(1))} Mb/s` : "—"}</span></span>
+            <span class="st-glass-badge" style="border-color:rgba(56,189,248,0.45);"><span style="color:#38bdf8;">⏱ Ping</span> <span id="st-live-ping">${idlePing !== null ? `${_escapeHtml(Number(idlePing).toFixed(1))} ms` : "—"}</span></span>
+            <span class="st-glass-badge" style="border-color:rgba(251,191,36,0.45);"><span style="color:#fbbf24;">📶 Latence live</span> <span id="st-live-lat">${activeSt.live_latency_ms !== null && activeSt.live_latency_ms !== undefined ? `${_escapeHtml(Number(activeSt.live_latency_ms).toFixed(1))} ms` : "—"}</span></span>
+          </div>
           <div id="st-sparkline-wrap" style="width:100%;max-width:420px;">
             ${_renderSpeedtestSparkline(this._speedtestSamples, _speedColor(liveMbps, stPhase))}
           </div>

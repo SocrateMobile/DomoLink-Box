@@ -228,22 +228,35 @@ async def _http_latency_probe_ms(
     return None
 
 
-async def _read_response_len(resp: Any, deadline: float) -> int:
+async def _read_response_len(
+    resp: Any,
+    deadline: float,
+    on_chunk: Callable[[int], None] | None = None,
+) -> int:
     """Read response bytes up to deadline, supporting both aiohttp and test doubles."""
     content = getattr(resp, "content", None)
     if content is not None and hasattr(content, "iter_chunked"):
         total = 0
         async for chunk in content.iter_chunked(65536):
-            total += len(chunk)
+            n = len(chunk)
+            total += n
+            if on_chunk is not None and n > 0:
+                on_chunk(n)
             if time.monotonic() >= deadline:
                 break
         return total
     if hasattr(resp, "read"):
         data = await resp.read()
-        return len(data)
+        n = len(data)
+        if on_chunk is not None and n > 0:
+            on_chunk(n)
+        return n
     if hasattr(resp, "text"):
         txt = await resp.text()
-        return len(txt.encode("utf-8", errors="ignore"))
+        n = len(txt.encode("utf-8", errors="ignore"))
+        if on_chunk is not None and n > 0:
+            on_chunk(n)
+        return n
     return 0
 
 
@@ -377,8 +390,12 @@ async def _run_multistream_download(
     deadline = start + max(0.05, duration_s)
     done_evt = asyncio.Event()
 
+    def _add_bytes(n: int) -> None:
+        nonlocal total_bytes
+        total_bytes += n
+
     async def _worker(stream_idx: int) -> None:
-        nonlocal total_bytes, active_url, fallback_switched
+        nonlocal active_url, fallback_switched
         while time.monotonic() < deadline:
             url = active_url
             try:
@@ -389,9 +406,8 @@ async def _run_multistream_download(
                     timeout=aiohttp.ClientTimeout(total=max(3.0, duration_s + 2.0)),
                 ) as resp:
                     if resp.status < 400:
-                        nbytes = await _read_response_len(resp, deadline)
+                        nbytes = await _read_response_len(resp, deadline, on_chunk=_add_bytes)
                         if nbytes > 0:
-                            total_bytes += nbytes
                             continue
             except Exception:
                 pass
@@ -412,7 +428,7 @@ async def _run_multistream_download(
             live_mbps = round((total_bytes * 8.0) / (elapsed * 1_000_000.0), 2) if total_bytes > 0 else None
             pct = min(54, 15 + int((elapsed / max(0.05, duration_s)) * 40))
             await _emit_progress(progress_cb, "download", pct, live_mbps, rtt)
-            await asyncio.sleep(min(0.4, max(0.05, duration_s / 4.0)))
+            await asyncio.sleep(min(0.25, max(0.05, duration_s / 6.0)))
 
     probe_task = asyncio.create_task(_probe_and_report())
     try:
@@ -481,7 +497,7 @@ async def _run_multistream_upload(
             live_mbps = round((total_bytes * 8.0) / (elapsed * 1_000_000.0), 2) if total_bytes > 0 else None
             pct = min(94, 55 + int((elapsed / max(0.05, duration_s)) * 40))
             await _emit_progress(progress_cb, "upload", pct, live_mbps, rtt)
-            await asyncio.sleep(min(0.4, max(0.05, duration_s / 4.0)))
+            await asyncio.sleep(min(0.25, max(0.05, duration_s / 6.0)))
 
     probe_task = asyncio.create_task(_probe_and_report())
     try:
