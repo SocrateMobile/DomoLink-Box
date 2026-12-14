@@ -1016,11 +1016,11 @@ class DomoLinkBoxPanel extends HTMLElement {
         .ha-header {
           display: none;
           align-items: center;
-          gap: 12px;
+          gap: 14px;
           position: sticky;
           top: 0;
           z-index: 30;
-          padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 8px;
+          padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
           background: rgba(13, 17, 23, 0.92);
           backdrop-filter: blur(12px);
           -webkit-backdrop-filter: blur(12px);
@@ -1028,8 +1028,9 @@ class DomoLinkBoxPanel extends HTMLElement {
         }
         .ha-header.force-show { display: flex; }
         .ha-header-title {
-          font-size: 17px;
-          font-weight: 600;
+          font-size: 20px;
+          font-weight: 700;
+          letter-spacing: 0.01em;
           color: #f0f6fc;
           white-space: nowrap;
           overflow: hidden;
@@ -1096,9 +1097,11 @@ class DomoLinkBoxPanel extends HTMLElement {
         .status-pill.na { color: #8b949e; }
         .menu-btn {
           display: inline-flex; align-items: center; justify-content: center;
-          width: 40px; height: 40px; padding: 0; font-size: 20px; line-height: 1;
-          border-radius: 10px; flex-shrink: 0;
-          background: transparent; border: 1px solid transparent; color: #f0f6fc;
+          width: 46px; height: 46px; padding: 0; font-size: 26px; line-height: 1;
+          border-radius: 12px; flex-shrink: 0;
+          background: rgba(255, 255, 255, 0.06);
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          color: #f0f6fc;
         }
         .menu-btn:hover:not(:disabled) {
           background: rgba(255, 255, 255, 0.08);
