@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -103,6 +104,9 @@ class SfrBoxDriver(BaseBoxDriver):
         self.password = password
         self.token: str | None = None
         self._auth_lock = asyncio.Lock()
+        self._prev_bytes_down: int | None = None
+        self._prev_bytes_up: int | None = None
+        self._prev_rate_ts: float | None = None
 
     async def _xml_call(
         self,
@@ -334,7 +338,11 @@ class SfrBoxDriver(BaseBoxDriver):
 
         wan_el = wan_root.find("wan")
         wan_attr = wan_el.attrib if wan_el is not None else {}
-        infra = str(wan_attr.get("infra") or "").lower()
+        infra = str(wan_attr.get("infra") or sys_attr.get("net_infra") or "").lower()
+
+        ftth_el = ftth_root.find("ftth") if ftth_root is not None else None
+        ftth_attr = ftth_el.attrib if ftth_el is not None else {}
+        ftth_up = str(ftth_attr.get("status") or "").lower() in ("up", "1", "true", "connected")
 
         down_kbps = 0.0
         up_kbps = 0.0
@@ -343,9 +351,66 @@ class SfrBoxDriver(BaseBoxDriver):
             down_kbps = safe_float(dsl_attr.get("rate_down"))
             up_kbps = safe_float(dsl_attr.get("rate_up"))
 
-        ftth_up = False
-        if ftth_root is not None and ftth_root.find("ftth") is not None:
-            ftth_up = ftth_root.find("ftth").attrib.get("status") == "up"  # type: ignore[union-attr]
+        # SFR Fibre / Box 8 / Box 10+ (BOX10H-SER-r0) expose rates or cumulative bytes on wan/ftth/system
+        if down_kbps <= 0.0:
+            down_kbps = safe_float(
+                wan_attr.get("rate_down")
+                or wan_attr.get("rx_rate")
+                or ftth_attr.get("rate_down")
+                or ftth_attr.get("rx_rate")
+                or sys_attr.get("rate_down")
+            )
+        if up_kbps <= 0.0:
+            up_kbps = safe_float(
+                wan_attr.get("rate_up")
+                or wan_attr.get("tx_rate")
+                or ftth_attr.get("rate_up")
+                or ftth_attr.get("tx_rate")
+                or sys_attr.get("rate_up")
+            )
+
+        raw_rx_bytes = (
+            wan_attr.get("rx_bytes")
+            or wan_attr.get("bytes_down")
+            or ftth_attr.get("rx_bytes")
+            or sys_attr.get("rx_bytes")
+        )
+        raw_tx_bytes = (
+            wan_attr.get("tx_bytes")
+            or wan_attr.get("bytes_up")
+            or ftth_attr.get("tx_bytes")
+            or sys_attr.get("tx_bytes")
+        )
+        bytes_down_total = safe_int(raw_rx_bytes) if raw_rx_bytes is not None else None
+        bytes_up_total = safe_int(raw_tx_bytes) if raw_tx_bytes is not None else None
+        now_ts = time.monotonic()
+        if (
+            (down_kbps <= 0.0 or up_kbps <= 0.0)
+            and bytes_down_total is not None
+            and bytes_up_total is not None
+        ):
+            if (
+                self._prev_bytes_down is not None
+                and self._prev_bytes_up is not None
+                and self._prev_rate_ts is not None
+            ):
+                dt = max(0.5, now_ts - self._prev_rate_ts)
+                if down_kbps <= 0.0 and bytes_down_total >= self._prev_bytes_down:
+                    down_kbps = ((bytes_down_total - self._prev_bytes_down) * 8.0) / (dt * 1000.0)
+                if up_kbps <= 0.0 and bytes_up_total >= self._prev_bytes_up:
+                    up_kbps = ((bytes_up_total - self._prev_bytes_up) * 8.0) / (dt * 1000.0)
+            self._prev_bytes_down = bytes_down_total
+            self._prev_bytes_up = bytes_up_total
+            self._prev_rate_ts = now_ts
+
+        max_down_kbps = safe_float(
+            wan_attr.get("max_down") or ftth_attr.get("max_down") or wan_attr.get("speed_down"),
+            0.0,
+        ) or None
+        max_up_kbps = safe_float(
+            wan_attr.get("max_up") or ftth_attr.get("max_up") or wan_attr.get("speed_up"),
+            0.0,
+        ) or None
 
         link_type = "ftth" if ("ftth" in infra or ftth_up) else ("xdsl" if "adsl" in infra or "vdsl" in infra or down_kbps > 0 else (infra or "unknown"))
 
@@ -356,45 +421,69 @@ class SfrBoxDriver(BaseBoxDriver):
             ipv6_address=str(wan_attr.get("ipv6_addr") or "") or None,
             rate_down_kbps=round(down_kbps, 1),
             rate_up_kbps=round(up_kbps, 1),
+            max_down_kbps=max_down_kbps,
+            max_up_kbps=max_up_kbps,
+            bytes_down_total=bytes_down_total,
+            bytes_up_total=bytes_up_total,
         )
 
         wifi_on = False
         primary_ssid: str | None = None
-        if wlan_root is not None and wlan_root.find("wlan") is not None:
+        bands_active: list[str] = []
+        if wlan_root is not None:
             w_el = wlan_root.find("wlan")
-            wifi_on = (w_el.attrib.get("active") == "on")  # type: ignore[union-attr]
-            wl0 = w_el.find("wl0")  # type: ignore[union-attr]
-            if wl0 is not None:
-                primary_ssid = str(wl0.attrib.get("ssid") or "") or None
+            if w_el is None:
+                w_el = wlan_root.find("wifi")
+            if w_el is not None:
+                active_val = str(w_el.attrib.get("active") or w_el.attrib.get("enable") or "").lower()
+                wifi_on = active_val in ("on", "1", "true", "up")
+                primary_ssid = str(w_el.attrib.get("ssid") or "") or None
+                for tag, band_lbl in (
+                    ("wl0", "2.4GHz"),
+                    ("wl24", "2.4GHz"),
+                    ("wl5", "5GHz"),
+                    ("wl6", "6GHz"),
+                    ("ssid", "2.4GHz"),
+                ):
+                    sub = w_el.find(tag)
+                    if sub is not None:
+                        if not primary_ssid:
+                            primary_ssid = str(sub.attrib.get("ssid") or sub.attrib.get("name") or "") or None
+                        sub_en = str(sub.attrib.get("active") or sub.attrib.get("enable") or "on").lower()
+                        if sub_en in ("on", "1", "true", "up") and band_lbl not in bands_active:
+                            bands_active.append(band_lbl)
+                if wifi_on and not bands_active:
+                    bands_active = ["2.4GHz", "5GHz"]
 
         wifi = WifiStatus(
             enabled=wifi_on,
-            bands_active=["2.4GHz", "5GHz"] if wifi_on else [],
+            bands_active=bands_active if wifi_on else [],
             ssid_primary=primary_ssid,
             guest_enabled=False,
         )
 
         hosts: list[LanHost] = []
         if lan_root is not None:
-            for h_el in lan_root.findall(".//host"):
+            host_nodes = list(lan_root.findall(".//host")) + list(lan_root.findall(".//client"))
+            for h_el in host_nodes:
                 ha = h_el.attrib
-                mac = str(ha.get("mac") or "").upper()
+                mac = str(ha.get("mac") or ha.get("mac_addr") or "").upper()
                 if not mac:
                     continue
-                iface = str(ha.get("iface") or ha.get("type") or "").lower()
+                iface = str(ha.get("iface") or ha.get("type") or ha.get("link") or "").lower()
                 conn_type = "wifi" if ("wl" in iface or "wifi" in iface) else (
                     "ethernet" if ("lan" in iface or "eth" in iface) else "unknown"
                 )
                 is_online = (
-                    str(ha.get("status") or "").lower() in ("online", "up", "1")
+                    str(ha.get("status") or "").lower() in ("online", "up", "active", "1")
                     or str(ha.get("alive") or "").lower() in ("on", "1", "true")
                     or (ha.get("status") is None and ha.get("alive") is None)
                 )
                 hosts.append(
                     LanHost(
                         mac=mac,
-                        hostname=str(ha.get("name") or mac),
-                        ipv4=str(ha.get("ip") or "") or None,
+                        hostname=str(ha.get("name") or ha.get("hostname") or mac),
+                        ipv4=str(ha.get("ip") or ha.get("ip_addr") or "") or None,
                         active=is_online,
                         connection_type=conn_type,
                         port_type="wifi" if conn_type == "wifi" else ("rj45" if conn_type == "ethernet" else None),

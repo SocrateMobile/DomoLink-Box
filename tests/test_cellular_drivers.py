@@ -562,3 +562,49 @@ def test_bbox_wifi6_disabled_state() -> None:
         assert snap.wifi.bands_active == []
 
     asyncio.run(_run())
+
+
+def test_sfr_box10_ftth_and_wifi7_parsing() -> None:
+    """SFR Box 10+ (BOX10H-SER-r0) parses FTTH rates, byte-delta fallback, Wi-Fi 7, and hosts."""
+    from custom_components.domolink_box.drivers.sfrbox import SfrBoxDriver
+
+    call_idx = {"n": 0}
+
+    def respond(method: str, url: str, kwargs: dict[str, Any]) -> _FakeResponse:
+        target = str(kwargs.get("params", {}).get("method") or url)
+        if "system.getInfo" in target:
+            return _FakeResponse(
+                text='<rsp stat="ok"><system product_id="BOX10H-SER-r0" version_mainfirmware="1.0.0" uptime="1200" temperature="48000" mac_addr="AA:BB:CC:DD:EE:FF" /></rsp>'
+            )
+        if "wan.getInfo" in target:
+            call_idx["n"] += 1
+            rx = 1_000_000 if call_idx["n"] == 1 else 2_000_000
+            tx = 500_000 if call_idx["n"] == 1 else 750_000
+            return _FakeResponse(
+                text=f'<rsp stat="ok"><wan status="up" infra="ftth" ip_addr="1.2.3.4" rx_bytes="{rx}" tx_bytes="{tx}" /></rsp>'
+            )
+        if "ftth.getInfo" in target:
+            return _FakeResponse(text='<rsp stat="ok"><ftth status="up" /></rsp>')
+        if "wlan.getInfo" in target:
+            return _FakeResponse(
+                text='<rsp stat="ok"><wlan active="1"><wl24 ssid="SFR-Box10" enable="1" /><wl5 ssid="SFR-Box10" enable="1" /><wl6 ssid="SFR-Box10" enable="1" /></wlan></rsp>'
+            )
+        if "lan.getHostsList" in target:
+            return _FakeResponse(
+                text='<rsp stat="ok"><hosts><client mac_addr="11:22:33:44:55:66" hostname="TV" ip_addr="192.168.0.20" iface="eth0" status="active" /></hosts></rsp>'
+            )
+        return _FakeResponse(text='<rsp stat="fail"><err code="112" msg="not found" /></rsp>')
+
+    async def _run() -> None:
+        drv = SfrBoxDriver(_FakeSession(respond), "192.168.0.1", 80, False, "admin", "")
+        snap1 = await drv.async_fetch_snapshot()
+        assert snap1.device.model_name == "SFR Box (BOX10H-SER-r0)"
+        assert snap1.wan.link_type == "ftth"
+        assert snap1.wifi.enabled is True
+        assert "6GHz" in snap1.wifi.bands_active
+        assert len(snap1.hosts) == 1 and snap1.hosts[0].hostname == "TV"
+        snap2 = await drv.async_fetch_snapshot()
+        assert snap2.wan.rate_down_kbps > 0.0
+        assert snap2.wan.rate_up_kbps > 0.0
+
+    asyncio.run(_run())
