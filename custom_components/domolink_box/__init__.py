@@ -26,6 +26,7 @@ from .const import (
     SERVICE_REFRESH,
     SERVICE_RUN_SPEEDTEST,
     SERVICE_SEND_PLAYER_COMMAND,
+    SERVICE_SEND_SMS,
     SERVICE_SET_GUEST_WIFI,
     SERVICE_SET_HOST_BLOCK,
     SERVICE_WAKE_ON_LAN,
@@ -34,6 +35,7 @@ from .const import (
     WS_ADD_NAT_RULE,
     WS_ADD_STATIC_LEASE,
     WS_DELETE_NAT_RULE,
+    WS_DELETE_SMS,
     WS_DELETE_STATIC_LEASE,
     WS_GET_CARD_DATA,
     WS_GET_SNAPSHOT,
@@ -44,9 +46,11 @@ from .const import (
     WS_REBOOT_REPEATER,
     WS_REFRESH_NOW,
     WS_RUN_SPEEDTEST,
+    WS_SEND_SMS,
     WS_SET_HOST_ALIAS,
     WS_SET_HOST_BLOCK,
     WS_SET_LED,
+    WS_SET_MOBILE_DATA,
     WS_SET_WIFI,
     WS_WOL,
 )
@@ -707,6 +711,84 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
             return
         connection.send_result(msg["id"], {"ok": True})
 
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SET_MOBILE_DATA,
+            vol.Optional("entry_id"): str,
+            vol.Required("enabled"): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_mobile_data(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].async_set_mobile_data(bool(msg["enabled"]))
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SEND_SMS,
+            vol.Optional("entry_id"): str,
+            vol.Required("phone_number"): str,
+            vol.Required("message"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_send_sms(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].async_send_sms(
+                str(msg["phone_number"]), str(msg["message"])
+            )
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_DELETE_SMS,
+            vol.Optional("entry_id"): str,
+            vol.Required("sms_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_delete_sms(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].async_delete_sms(str(msg["sms_id"]))
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
     websocket_api.async_register_command(hass, ws_get_snapshot)
     websocket_api.async_register_command(hass, ws_get_card_data)
     websocket_api.async_register_command(hass, ws_set_wifi)
@@ -728,6 +810,9 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_delete_static_lease)
     websocket_api.async_register_command(hass, ws_ring_phone)
     websocket_api.async_register_command(hass, ws_clear_calls)
+    websocket_api.async_register_command(hass, ws_set_mobile_data)
+    websocket_api.async_register_command(hass, ws_send_sms)
+    websocket_api.async_register_command(hass, ws_delete_sms)
     domain_data["ws_registered"] = True
 
 
@@ -788,6 +873,15 @@ def _register_services(hass: HomeAssistant) -> None:
         for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
             await coord.async_run_speedtest()
 
+    async def handle_send_sms(call: ServiceCall) -> None:
+        phone = str(call.data.get("phone_number") or call.data.get("phone") or "").strip()
+        message = str(call.data.get("message") or "")
+        if not phone or not message:
+            return
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.async_send_sms(phone, message)
+            return
+
     hass.services.async_register(DOMAIN, SERVICE_REBOOT, handle_reboot)
     hass.services.async_register(DOMAIN, SERVICE_REFRESH, handle_refresh)
     hass.services.async_register(DOMAIN, SERVICE_SET_GUEST_WIFI, handle_guest_wifi)
@@ -795,6 +889,7 @@ def _register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(DOMAIN, SERVICE_WAKE_ON_LAN, handle_wake_on_lan)
     hass.services.async_register(DOMAIN, SERVICE_SET_HOST_BLOCK, handle_set_host_block)
     hass.services.async_register(DOMAIN, SERVICE_RUN_SPEEDTEST, handle_run_speedtest)
+    hass.services.async_register(DOMAIN, SERVICE_SEND_SMS, handle_send_sms)
     domain_data["services_registered"] = True
 
 

@@ -59,6 +59,15 @@ SWITCH_DESCRIPTIONS: tuple[DomoLinkBoxSwitchDescription, ...] = (
         is_on_fn=lambda s: bool(s.device.led_enabled),
         set_fn=lambda d, state: d.async_set_led(enabled=state),
     ),
+    DomoLinkBoxSwitchDescription(
+        key="mobile_data",
+        name="Données Mobiles (4G/5G)",
+        icon="mdi:cellular-data",
+        entity_category=EntityCategory.CONFIG,
+        exists_fn=lambda s: s.capabilities.supports_mobile_data_toggle,
+        is_on_fn=lambda s: bool(s.cellular and s.cellular.mobile_data_enabled),
+        set_fn=lambda d, state: d.async_set_mobile_data(enabled=state),
+    ),
 )
 
 

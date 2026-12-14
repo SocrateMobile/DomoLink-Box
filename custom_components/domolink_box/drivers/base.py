@@ -245,6 +245,24 @@ class BaseBoxDriver(ABC):
             f"Call log clearing is not supported on {self.operator}"
         )
 
+    async def async_set_mobile_data(self, enabled: bool) -> None:
+        """Enable or disable cellular mobile data connection (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"Mobile data toggle is not supported on {self.operator}"
+        )
+
+    async def async_send_sms(self, phone: str, message: str) -> None:
+        """Send an SMS via the 4G/5G router SIM card (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"SMS sending is not supported on {self.operator}"
+        )
+
+    async def async_delete_sms(self, sms_id: str) -> None:
+        """Delete an SMS from router memory (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"SMS deletion is not supported on {self.operator}"
+        )
+
     async def async_close(self) -> None:
         """Clean up driver-owned resources if any."""
         return None

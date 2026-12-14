@@ -20,10 +20,19 @@ from ..const import (
     CONF_USE_HTTPS,
     DEFAULT_HOSTS_BY_OP,
     FREEBOX_APP_ID,
+    OP_ALCATEL_TCL,
     OP_BBOX,
     OP_FREEBOX,
+    OP_GLINET,
+    OP_HUAWEI_LTE,
     OP_LIVEBOX,
+    OP_MIKROTIK,
+    OP_NETGEAR_LTE,
+    OP_NOKIA_FASTMILE,
     OP_SFR,
+    OP_TELTONIKA,
+    OP_TPLINK_LTE,
+    OP_ZTE_LTE,
 )
 from .base import (
     BaseBoxDriver,
@@ -36,12 +45,22 @@ from .base import (
     is_dns_error,
     is_ssl_error,
 )
+from .alcatel_tcl import AlcatelTclDriver
 from .bbox import BboxDriver
 from .freebox import FreeboxDriver
+from .glinet import GlinetDriver
+from .huawei_lte import HuaweiLteDriver
 from .livebox import LiveboxDriver
+from .mikrotik import MikrotikDriver
+from .netgear_lte import NetgearLteDriver
+from .nokia_fastmile import NokiaFastmileDriver
 from .sfrbox import SfrBoxDriver
+from .teltonika import TeltonikaDriver
+from .tplink_lte import TplinkLteDriver
+from .zte_lte import ZteLteDriver
 
 __all__ = [
+    "AlcatelTclDriver",
     "BaseBoxDriver",
     "BboxDriver",
     "BoxAuthError",
@@ -50,13 +69,33 @@ __all__ = [
     "BoxSslError",
     "BoxUnsupportedActionError",
     "FreeboxDriver",
+    "GlinetDriver",
+    "HuaweiLteDriver",
     "LiveboxDriver",
+    "MikrotikDriver",
+    "NetgearLteDriver",
+    "NokiaFastmileDriver",
     "SfrBoxDriver",
+    "TeltonikaDriver",
+    "TplinkLteDriver",
+    "ZteLteDriver",
     "classify_network_error",
     "create_box_driver",
     "is_dns_error",
     "is_ssl_error",
 ]
+
+_CELLULAR_DRIVERS: dict[str, type[Any]] = {
+    OP_HUAWEI_LTE: HuaweiLteDriver,
+    OP_ZTE_LTE: ZteLteDriver,
+    OP_TELTONIKA: TeltonikaDriver,
+    OP_GLINET: GlinetDriver,
+    OP_MIKROTIK: MikrotikDriver,
+    OP_ALCATEL_TCL: AlcatelTclDriver,
+    OP_NOKIA_FASTMILE: NokiaFastmileDriver,
+    OP_TPLINK_LTE: TplinkLteDriver,
+    OP_NETGEAR_LTE: NetgearLteDriver,
+}
 
 
 def create_box_driver(
@@ -111,6 +150,17 @@ def create_box_driver(
         return SfrBoxDriver(
             session=session,
             host=host or "192.168.1.1",
+            port=port,
+            use_https=use_https,
+            username=str(config.get(CONF_USERNAME) or "admin"),
+            password=str(config.get(CONF_PASSWORD) or ""),
+        )
+
+    cellular_cls = _CELLULAR_DRIVERS.get(operator)
+    if cellular_cls is not None:
+        return cellular_cls(
+            session=session,
+            host=host or default_host,
             port=port,
             use_https=use_https,
             username=str(config.get(CONF_USERNAME) or "admin"),

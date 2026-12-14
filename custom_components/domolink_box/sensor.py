@@ -19,6 +19,12 @@ from homeassistant.const import (
     UnitOfDataRate,
     UnitOfTemperature,
 )
+
+try:
+    from homeassistant.const import UnitOfInformation
+    _UNIT_GB = UnitOfInformation.GIGABYTES
+except ImportError:  # pragma: no cover - test stub fallback
+    _UNIT_GB = "GB"
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -261,6 +267,110 @@ SENSOR_DESCRIPTIONS: tuple[DomoLinkBoxSensorDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         exists_fn=lambda s: s.capabilities.supports_nat_rules or bool(s.nat_rules),
         value_fn=lambda s: len(s.nat_rules),
+    ),
+    DomoLinkBoxSensorDescription(
+        key="cellular_rsrp",
+        name="Signal Cellulaire RSRP",
+        icon="mdi:signal-cellular-3",
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+        native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        suggested_display_precision=1,
+        exists_fn=lambda s: s.cellular is not None,
+        value_fn=lambda s: s.cellular.rsrp_dbm if s.cellular else None,
+        attrs_fn=lambda s: (
+            {"nr_rsrp_dbm": s.cellular.nr_rsrp_dbm}
+            if s.cellular and s.cellular.nr_rsrp_dbm is not None
+            else None
+        ),
+    ),
+    DomoLinkBoxSensorDescription(
+        key="cellular_rsrq",
+        name="Qualité Cellulaire RSRQ",
+        icon="mdi:signal-distance-variant",
+        native_unit_of_measurement="dB",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        suggested_display_precision=1,
+        exists_fn=lambda s: s.cellular is not None,
+        value_fn=lambda s: s.cellular.rsrq_db if s.cellular else None,
+    ),
+    DomoLinkBoxSensorDescription(
+        key="cellular_sinr",
+        name="Rapport Signal/Bruit SINR",
+        icon="mdi:sine-wave",
+        native_unit_of_measurement="dB",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        suggested_display_precision=1,
+        exists_fn=lambda s: s.cellular is not None,
+        value_fn=lambda s: s.cellular.sinr_db if s.cellular else None,
+    ),
+    DomoLinkBoxSensorDescription(
+        key="cellular_rssi",
+        name="Signal Cellulaire RSSI",
+        icon="mdi:signal",
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+        native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        suggested_display_precision=1,
+        exists_fn=lambda s: s.cellular is not None,
+        value_fn=lambda s: s.cellular.rssi_dbm if s.cellular else None,
+    ),
+    DomoLinkBoxSensorDescription(
+        key="cellular_network_type",
+        name="Réseau Mobile",
+        icon="mdi:signal-5g",
+        exists_fn=lambda s: s.cellular is not None,
+        value_fn=lambda s: s.cellular.network_type if s.cellular else None,
+    ),
+    DomoLinkBoxSensorDescription(
+        key="cellular_band",
+        name="Bande Fréquence 4G/5G",
+        icon="mdi:radio-tower",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        exists_fn=lambda s: s.cellular is not None,
+        value_fn=lambda s: s.cellular.band if s.cellular else None,
+    ),
+    DomoLinkBoxSensorDescription(
+        key="cellular_operator",
+        name="Opérateur SIM",
+        icon="mdi:sim",
+        exists_fn=lambda s: s.cellular is not None,
+        value_fn=lambda s: s.cellular.operator_name if s.cellular else None,
+        attrs_fn=lambda s: (
+            {
+                "sim_status": s.cellular.sim_status,
+                "plmn": s.cellular.plmn,
+            }
+            if s.cellular
+            else None
+        ),
+    ),
+    DomoLinkBoxSensorDescription(
+        key="cellular_data_used_month",
+        name="Data Mensuelle Utilisée",
+        icon="mdi:chart-donut",
+        device_class=getattr(SensorDeviceClass, "DATA_SIZE", None),
+        native_unit_of_measurement=_UNIT_GB,
+        state_class=getattr(SensorStateClass, "TOTAL_INCREASING", SensorStateClass.MEASUREMENT),
+        suggested_display_precision=2,
+        exists_fn=lambda s: s.cellular is not None,
+        value_fn=lambda s: (
+            round(s.cellular.data_used_month_bytes / (1024**3), 2)
+            if s.cellular and s.cellular.data_used_month_bytes is not None
+            else None
+        ),
+    ),
+    DomoLinkBoxSensorDescription(
+        key="cellular_unread_sms",
+        name="SMS Non Lus",
+        icon="mdi:message-badge-outline",
+        state_class=SensorStateClass.MEASUREMENT,
+        exists_fn=lambda s: s.cellular is not None,
+        value_fn=lambda s: s.cellular.unread_sms_count if s.cellular else 0,
     ),
 )
 

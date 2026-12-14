@@ -30,7 +30,7 @@
       },
       "credentials": {
         "title": "Authentification {operator}",
-        "description": "Saisissez le mot de passe d'administration local de votre box ({host}).",
+        "description": "Saisissez les identifiants d'administration locaux de votre box / routeur ({host}).",
         "data": {
           "username": "Identifiant administrateur",
           "password": "Mot de passe administrateur"

@@ -205,8 +205,13 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             and (time.monotonic() - self._speedtest_servers_fetched_at) < 600.0
         ):
             return list(self.speedtest_servers)
+        speedtest_operator = (
+            self.data.cellular.operator_name
+            if self.data and self.data.cellular and self.data.cellular.operator_name
+            else self.operator
+        )
         servers = await async_fetch_ookla_servers(
-            self.driver._session, operator=self.operator
+            self.driver._session, operator=speedtest_operator
         )
         self.speedtest_servers = servers
         self._speedtest_servers_fetched_at = time.monotonic()
@@ -266,10 +271,15 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
 
             res: SpeedTestResult | None = None
             try:
+                speedtest_operator = (
+                    self.data.cellular.operator_name
+                    if self.data and self.data.cellular and self.data.cellular.operator_name
+                    else self.operator
+                )
                 res = await async_run_ookla_speedtest(
                     self.driver._session,
                     server=selected,
-                    operator=self.operator,
+                    operator=speedtest_operator,
                     progress_cb=_on_progress,
                 )
                 self._last_speedtest = res
@@ -428,4 +438,19 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                 await self.driver.async_rename_host(mac, name.strip())
             except BoxDriverError as err:
                 _LOGGER.debug("Native router rename fallback to local alias: %s", err)
+        await self.async_request_refresh()
+
+    async def async_set_mobile_data(self, enabled: bool) -> None:
+        """Enable or disable cellular mobile data on the router."""
+        await self.driver.async_set_mobile_data(enabled)
+        await self.async_request_refresh()
+
+    async def async_send_sms(self, phone: str, message: str) -> None:
+        """Send an SMS via the router SIM card and refresh state."""
+        await self.driver.async_send_sms(phone, message)
+        await self.async_request_refresh()
+
+    async def async_delete_sms(self, sms_id: str) -> None:
+        """Delete an SMS from router memory and refresh state."""
+        await self.driver.async_delete_sms(sms_id)
         await self.async_request_refresh()

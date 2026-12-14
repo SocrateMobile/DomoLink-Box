@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "2.4.6"
+VERSION = "3.0.0"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -20,12 +20,42 @@ OP_FREEBOX = "freebox"
 OP_LIVEBOX = "livebox"
 OP_BBOX = "bbox"
 OP_SFR = "sfr"
+OP_HUAWEI_LTE = "huawei_lte"
+OP_ZTE_LTE = "zte_lte"
+OP_TELTONIKA = "teltonika"
+OP_GLINET = "glinet"
+OP_MIKROTIK = "mikrotik"
+OP_ALCATEL_TCL = "alcatel_tcl"
+OP_NOKIA_FASTMILE = "nokia_fastmile"
+OP_TPLINK_LTE = "tplink_lte"
+OP_NETGEAR_LTE = "netgear_lte"
+
+CELLULAR_OPERATORS: set[str] = {
+    OP_HUAWEI_LTE,
+    OP_ZTE_LTE,
+    OP_TELTONIKA,
+    OP_GLINET,
+    OP_MIKROTIK,
+    OP_ALCATEL_TCL,
+    OP_NOKIA_FASTMILE,
+    OP_TPLINK_LTE,
+    OP_NETGEAR_LTE,
+}
 
 SUPPORTED_OPERATORS: dict[str, str] = {
     OP_FREEBOX: "Freebox (Free)",
     OP_LIVEBOX: "Livebox (Orange)",
     OP_BBOX: "Bbox (Bouygues Telecom)",
     OP_SFR: "SFR Box (SFR / RED)",
+    OP_HUAWEI_LTE: "Huawei / Brovi 4G/5G (Bouygues Box, SFR 4G+)",
+    OP_ZTE_LTE: "ZTE 4G/5G (Flybox 5G, SFR Box 5G, Bouygues 5G)",
+    OP_TELTONIKA: "Teltonika RutOS (RUT240 / RUT950 / RUTX50)",
+    OP_GLINET: "GL.iNet (Spitz AX / Puli AX)",
+    OP_MIKROTIK: "MikroTik RouterOS (Chateau LTE / 5G)",
+    OP_ALCATEL_TCL: "Alcatel / TCL LinkHub (Orange Flybox 4G)",
+    OP_NOKIA_FASTMILE: "Nokia FastMile (Free Box 5G)",
+    OP_TPLINK_LTE: "TP-Link Archer MR/NX & Deco 5G",
+    OP_NETGEAR_LTE: "Netgear Nighthawk 4G/5G",
 }
 
 DEFAULT_HOSTS_BY_OP: dict[str, tuple[str, int, bool]] = {
@@ -33,6 +63,15 @@ DEFAULT_HOSTS_BY_OP: dict[str, tuple[str, int, bool]] = {
     OP_LIVEBOX: ("192.168.1.1", 80, False),
     OP_BBOX: ("mabbox.bytel.fr", 443, True),
     OP_SFR: ("192.168.1.1", 80, False),
+    OP_HUAWEI_LTE: ("192.168.8.1", 80, False),
+    OP_ZTE_LTE: ("192.168.0.1", 80, False),
+    OP_TELTONIKA: ("192.168.1.1", 443, True),
+    OP_GLINET: ("192.168.8.1", 443, True),
+    OP_MIKROTIK: ("192.168.88.1", 443, True),
+    OP_ALCATEL_TCL: ("192.168.1.1", 80, False),
+    OP_NOKIA_FASTMILE: ("192.168.1.1", 80, False),
+    OP_TPLINK_LTE: ("192.168.0.1", 80, False),
+    OP_NETGEAR_LTE: ("192.168.1.1", 80, False),
 }
 
 OPERATOR_ACCENTS: dict[str, str] = {
@@ -40,6 +79,15 @@ OPERATOR_ACCENTS: dict[str, str] = {
     OP_LIVEBOX: "#f97316",
     OP_BBOX: "#06b6d4",
     OP_SFR: "#e11d48",
+    OP_HUAWEI_LTE: "#e11d48",
+    OP_ZTE_LTE: "#0ea5e9",
+    OP_TELTONIKA: "#2563eb",
+    OP_GLINET: "#14b8a6",
+    OP_MIKROTIK: "#6366f1",
+    OP_ALCATEL_TCL: "#0284c7",
+    OP_NOKIA_FASTMILE: "#1d4ed8",
+    OP_TPLINK_LTE: "#10b981",
+    OP_NETGEAR_LTE: "#8b5cf6",
 }
 
 # Frontend Panel & Lovelace Card
@@ -104,6 +152,7 @@ SERVICE_SEND_PLAYER_COMMAND = "send_player_command"
 SERVICE_WAKE_ON_LAN = "wake_on_lan"
 SERVICE_SET_HOST_BLOCK = "set_host_block"
 SERVICE_RUN_SPEEDTEST = "run_speedtest"
+SERVICE_SEND_SMS = "send_sms"
 
 # WebSocket Commands
 WS_GET_SNAPSHOT = f"{DOMAIN}/get_snapshot"
@@ -125,6 +174,9 @@ WS_SET_HOST_ALIAS = f"{DOMAIN}/set_host_alias"
 WS_ADD_NAT_RULE = f"{DOMAIN}/add_nat_rule"
 WS_DELETE_NAT_RULE = f"{DOMAIN}/delete_nat_rule"
 WS_DELETE_STATIC_LEASE = f"{DOMAIN}/delete_static_lease"
+WS_SET_MOBILE_DATA = f"{DOMAIN}/set_mobile_data"
+WS_SEND_SMS = f"{DOMAIN}/send_sms"
+WS_DELETE_SMS = f"{DOMAIN}/delete_sms"
 
 EVENT_NEW_DEVICE = f"{DOMAIN}_new_device"
 
@@ -155,4 +207,10 @@ TO_REDACT: set[str] = {
     "target_mac",
     "target_name",
     "detail",
+    "imei",
+    "imsi",
+    "iccid",
+    "msisdn",
+    "sms_content",
+    "phone_number",
 }

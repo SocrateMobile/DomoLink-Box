@@ -22,9 +22,14 @@ _DEFAULT_HEADERS = {"User-Agent": "DomoLink-Box/2.4.0"}
 
 ISP_SERVER_KEYWORDS: dict[str, tuple[str, ...]] = {
     "freebox": ("free", "iliad", "proxad", "scaleway"),
+    "free": ("free", "iliad", "proxad", "scaleway"),
     "livebox": ("orange", "wanadoo", "france telecom"),
+    "orange": ("orange", "wanadoo", "france telecom"),
+    "sosh": ("orange", "wanadoo", "france telecom"),
     "bbox": ("bouygues", "bbox", "bytel"),
+    "bouygues": ("bouygues", "bbox", "bytel"),
     "sfr": ("sfr", "numericable", "completel", "altice"),
+    "red": ("sfr", "numericable", "completel", "altice"),
 }
 
 
@@ -293,7 +298,13 @@ async def async_fetch_ookla_servers(
     if not isinstance(raw, list):
         return []
 
-    keywords = ISP_SERVER_KEYWORDS.get((operator or "").strip().lower(), ())
+    op_lower = (operator or "").strip().lower()
+    keywords = ISP_SERVER_KEYWORDS.get(op_lower, ())
+    if not keywords and op_lower:
+        for key, kws in ISP_SERVER_KEYWORDS.items():
+            if key in op_lower:
+                keywords = kws
+                break
     servers: list[SpeedTestServer] = []
     for item in raw:
         if not isinstance(item, dict):

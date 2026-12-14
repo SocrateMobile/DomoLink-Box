@@ -93,4 +93,45 @@ def compute_network_audit(snap: BoxSnapshot) -> tuple[int, list[NetworkAuditIssu
                 )
             )
 
+    if snap.cellular is not None:
+        cell = snap.cellular
+        weak_rsrp = cell.rsrp_dbm is not None and cell.rsrp_dbm < -105.0
+        weak_sinr = cell.sinr_db is not None and cell.sinr_db < 0.0
+        if weak_rsrp or weak_sinr:
+            score -= 12
+            parts = []
+            if cell.rsrp_dbm is not None:
+                parts.append(f"RSRP {cell.rsrp_dbm} dBm")
+            if cell.sinr_db is not None:
+                parts.append(f"SINR {cell.sinr_db} dB")
+            issues.append(
+                NetworkAuditIssue(
+                    category="weak_cellular_signal",
+                    severity="warning",
+                    title=f"Signal cellulaire faible ({', '.join(parts)})",
+                    detail=f"Réseau {cell.network_type} — bande {cell.band or 'inconnue'}.",
+                    recommendation="Déplacer le routeur près d'une fenêtre ou orienter les antennes 4G/5G vers l'antenne-relais.",
+                    target_name=snap.device.model_name,
+                )
+            )
+
+        if (
+            cell.data_used_month_bytes is not None
+            and cell.data_limit_month_bytes is not None
+            and cell.data_limit_month_bytes > 0
+        ):
+            pct = (cell.data_used_month_bytes / cell.data_limit_month_bytes) * 100.0
+            if pct > 85.0:
+                score -= 8
+                issues.append(
+                    NetworkAuditIssue(
+                        category="high_data_quota",
+                        severity="warning",
+                        title=f"Forfait data mobile presque atteint ({pct:.1f}%)",
+                        detail="La consommation mensuelle dépasse 85 % du quota configuré.",
+                        recommendation="Surveiller la consommation ou activer une alerte de dépassement sur votre forfait.",
+                        target_name=snap.device.model_name,
+                    )
+                )
+
     return max(0, min(100, score)), issues

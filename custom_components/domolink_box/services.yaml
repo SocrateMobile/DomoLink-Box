@@ -127,3 +127,27 @@ run_speedtest:
       required: false
       selector:
         text:
+
+send_sms:
+  name: Envoyer un SMS (Routeur 4G/5G)
+  description: Envoie un SMS via la carte SIM du routeur 4G/5G configuré (si supporté).
+  fields:
+    phone_number:
+      name: Numéro de téléphone
+      description: Numéro du destinataire (ex. +33612345678).
+      required: true
+      selector:
+        text:
+    message:
+      name: Message
+      description: Contenu du SMS à envoyer.
+      required: true
+      selector:
+        text:
+          multiline: true
+    entry_id:
+      name: Entrée de configuration
+      description: Identifiant optionnel de la box cible.
+      required: false
+      selector:
+        text:

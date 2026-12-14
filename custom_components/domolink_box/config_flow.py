@@ -54,10 +54,19 @@ from .const import (
     FREEBOX_APP_ID,
     MAX_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
+    OP_ALCATEL_TCL,
     OP_BBOX,
     OP_FREEBOX,
+    OP_GLINET,
+    OP_HUAWEI_LTE,
     OP_LIVEBOX,
+    OP_MIKROTIK,
+    OP_NETGEAR_LTE,
+    OP_NOKIA_FASTMILE,
     OP_SFR,
+    OP_TELTONIKA,
+    OP_TPLINK_LTE,
+    OP_ZTE_LTE,
     SUPPORTED_OPERATORS,
 )
 from .coordinator import DomoLinkBoxCoordinator
@@ -305,19 +314,31 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_credentials(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Collect admin credentials for Livebox, Bbox, or SFR Box."""
+        """Collect admin credentials for ISP boxes and 4G/5G routers."""
         errors: dict[str, str] = {}
         op = str(self._draft[CONF_OPERATOR])
 
         if user_input is not None:
-            self._draft[CONF_USERNAME] = str(user_input.get(CONF_USERNAME) or "admin").strip()
+            default_user = "root" if op == OP_GLINET else "admin"
+            self._draft[CONF_USERNAME] = str(
+                user_input.get(CONF_USERNAME) or default_user
+            ).strip()
             self._draft[CONF_PASSWORD] = str(user_input.get(CONF_PASSWORD) or "")
             res = await self._validate_and_create_entry(errors, step_id="credentials")
             if not errors:
                 return res
 
         fields: dict[Any, Any] = {}
-        if op in (OP_LIVEBOX, OP_SFR):
+        if op in (
+            OP_LIVEBOX,
+            OP_SFR,
+            OP_HUAWEI_LTE,
+            OP_TELTONIKA,
+            OP_MIKROTIK,
+            OP_ALCATEL_TCL,
+            OP_NOKIA_FASTMILE,
+            OP_NETGEAR_LTE,
+        ):
             fields[vol.Optional(CONF_USERNAME, default="admin")] = str
         fields[vol.Required(CONF_PASSWORD)] = selector.TextSelector(
             selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)

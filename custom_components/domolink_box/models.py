@@ -5,12 +5,34 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-OperatorType = Literal["freebox", "livebox", "bbox", "sfr"]
+OperatorType = Literal[
+    "freebox",
+    "livebox",
+    "bbox",
+    "sfr",
+    "huawei_lte",
+    "zte_lte",
+    "teltonika",
+    "glinet",
+    "mikrotik",
+    "alcatel_tcl",
+    "nokia_fastmile",
+    "tplink_lte",
+    "netgear_lte",
+]
 CallDirection = Literal["missed", "incoming", "outgoing"]
 RepeaterLinkType = Literal["ethernet", "wifi", "freeplug", "unknown"]
 PlayerPowerState = Literal["on", "standby", "off", "unknown"]
 AuditSeverity = Literal["warning", "info"]
-AuditCategory = Literal["weak_wifi", "slow_ethernet", "offline_repeater", "high_temp", "unknown_device"]
+AuditCategory = Literal[
+    "weak_wifi",
+    "slow_ethernet",
+    "offline_repeater",
+    "high_temp",
+    "unknown_device",
+    "weak_cellular_signal",
+    "high_data_quota",
+]
 RemoteCommand = Literal[
     "power",
     "ok",
@@ -71,6 +93,11 @@ class BoxCapabilities:
     supports_host_rename_native: bool = False
     supports_ring_phone: bool = False
     supports_clear_calls: bool = False
+    supports_cellular: bool = False
+    supports_sms: bool = False
+    supports_sms_send: bool = False
+    supports_mobile_data_toggle: bool = False
+    supports_band_info: bool = False
 
 
 @dataclass(slots=True)
@@ -312,6 +339,46 @@ class StorageDisk:
 
 
 @dataclass(slots=True)
+class CellularDiagnostics:
+    """Normalized 4G/5G radio, SIM, and mobile quota telemetry."""
+
+    network_type: str = "unknown"          # "5G SA", "5G NSA", "4G+", "4G", "3G", "offline"
+    operator_name: str | None = None       # e.g. "Free", "Orange F", "Bouygues Telecom", "F SFR"
+    plmn: str | None = None                # e.g. "20815", "20801", "20820", "20810"
+    sim_status: str = "unknown"            # "ready", "pin_required", "puk_required", "absent"
+    mobile_data_enabled: bool | None = None
+    signal_bars: int | None = None         # 0..5
+    rsrp_dbm: float | None = None          # 4G LTE RSRP (or primary RSRP)
+    rsrq_db: float | None = None           # 4G LTE RSRQ
+    sinr_db: float | None = None           # 4G LTE SINR
+    rssi_dbm: float | None = None          # RSSI
+    nr_rsrp_dbm: float | None = None       # 5G NR SS-RSRP (when NSA/SA)
+    nr_rsrq_db: float | None = None        # 5G NR SS-RSRQ
+    nr_sinr_db: float | None = None        # 5G NR SS-SINR
+    band: str | None = None                # e.g. "B3+B7+n78"
+    bandwidth_mhz: float | None = None
+    cell_id: str | None = None
+    pci: int | None = None
+    earfcn: int | None = None
+    data_used_month_bytes: int | None = None
+    data_limit_month_bytes: int | None = None
+    unread_sms_count: int = 0
+    imei: str | None = None                # Redacted in diagnostics, never in public entity attrs
+
+
+@dataclass(slots=True)
+class SmsMessage:
+    """Normalized SMS message stored on the 4G/5G router (admin-only snapshot)."""
+
+    id: str
+    direction: Literal["inbox", "sent"]
+    phone_number: str
+    content: str
+    timestamp_iso: str
+    unread: bool = False
+
+
+@dataclass(slots=True)
 class BoxSnapshot:
     """Complete normalized snapshot of one ISP router."""
 
@@ -327,6 +394,8 @@ class BoxSnapshot:
     nat_rules: list[PortForwardRule] = field(default_factory=list)
     dhcp_leases: list[StaticDhcpLease] = field(default_factory=list)
     disks: list[StorageDisk] = field(default_factory=list)
+    cellular: CellularDiagnostics | None = None
+    sms_messages: list[SmsMessage] = field(default_factory=list)
     audit_score: int = 100
     audit_issues: list[NetworkAuditIssue] = field(default_factory=list)
     history: list[BandwidthSample] = field(default_factory=list)
@@ -452,6 +521,24 @@ class BoxSnapshot:
                 "sfp_rx_power_dbm": self.line_diag.sfp_rx_power_dbm,
                 "dsl_noise_down_db": self.line_diag.dsl_noise_down_db,
             },
+            "cellular": (
+                {
+                    "network_type": self.cellular.network_type,
+                    "operator_name": self.cellular.operator_name,
+                    "sim_status": self.cellular.sim_status,
+                    "mobile_data_enabled": self.cellular.mobile_data_enabled,
+                    "signal_bars": self.cellular.signal_bars,
+                    "rsrp_dbm": self.cellular.rsrp_dbm,
+                    "rsrq_db": self.cellular.rsrq_db,
+                    "sinr_db": self.cellular.sinr_db,
+                    "band": self.cellular.band,
+                    "data_used_month_bytes": self.cellular.data_used_month_bytes,
+                    "data_limit_month_bytes": self.cellular.data_limit_month_bytes,
+                    "unread_sms_count": self.cellular.unread_sms_count,
+                }
+                if self.cellular is not None
+                else None
+            ),
             "has_offline_repeater": self.has_offline_repeater,
             "audit_score": self.audit_score,
             "audit_issues_count": len(self.audit_issues),

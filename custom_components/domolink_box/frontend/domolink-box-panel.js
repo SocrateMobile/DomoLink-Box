@@ -10,6 +10,15 @@ const OPERATOR_THEMES = {
   livebox: { label: "Orange Livebox", accent: "#f97316", glow: "rgba(249, 115, 22, 0.22)", badge: "ORANGE" },
   bbox: { label: "Bouygues Bbox", accent: "#06b6d4", glow: "rgba(6, 182, 212, 0.22)", badge: "BOUYGUES" },
   sfr: { label: "SFR Box", accent: "#e11d48", glow: "rgba(225, 29, 72, 0.22)", badge: "SFR" },
+  huawei_lte: { label: "Huawei 4G/5G", accent: "#ef4444", glow: "rgba(239, 68, 68, 0.22)", badge: "HUAWEI" },
+  zte_lte: { label: "ZTE 4G/5G", accent: "#0ea5e9", glow: "rgba(14, 165, 233, 0.22)", badge: "ZTE" },
+  teltonika: { label: "Teltonika RUT", accent: "#2563eb", glow: "rgba(37, 99, 235, 0.22)", badge: "TELTONIKA" },
+  glinet: { label: "GL.iNet 4G/5G", accent: "#10b981", glow: "rgba(16, 185, 129, 0.22)", badge: "GL.INET" },
+  mikrotik: { label: "MikroTik LTE/5G", accent: "#f59e0b", glow: "rgba(245, 158, 11, 0.22)", badge: "MIKROTIK" },
+  alcatel_tcl: { label: "Alcatel / TCL", accent: "#3b82f6", glow: "rgba(59, 130, 246, 0.22)", badge: "TCL / ALCATEL" },
+  nokia_fastmile: { label: "Nokia FastMile", accent: "#1d4ed8", glow: "rgba(29, 78, 216, 0.22)", badge: "NOKIA" },
+  tplink_lte: { label: "TP-Link 4G/5G", accent: "#14b8a6", glow: "rgba(20, 184, 166, 0.22)", badge: "TP-LINK" },
+  netgear_lte: { label: "Netgear 4G/5G", accent: "#8b5cf6", glow: "rgba(139, 92, 246, 0.22)", badge: "NETGEAR" },
 };
 
 function _escapeHtml(val) {
@@ -212,6 +221,38 @@ function _assessOpticalQuality(rx, tx) {
     : "RX idéal -8 à -22 dBm (critique < -28 dBm)";
 
   return { label, color, pct, hint, txStatus, txColor };
+}
+
+function _assessCellularQuality(rsrp, sinr) {
+  const rsrpVal = rsrp !== null && rsrp !== undefined && rsrp !== "" ? Number(rsrp) : null;
+  const sinrVal = sinr !== null && sinr !== undefined && sinr !== "" ? Number(sinr) : null;
+  let label = "Inconnu";
+  let color = "#8b949e";
+  let pct = 0;
+
+  if (rsrpVal !== null && !Number.isNaN(rsrpVal)) {
+    if (rsrpVal >= -80) {
+      label = "Excellent";
+      color = "#34d399";
+      pct = 95;
+    } else if (rsrpVal >= -90) {
+      label = "Bon";
+      color = "#38bdf8";
+      pct = 75;
+    } else if (rsrpVal >= -105) {
+      label = "Moyen";
+      color = "#fbbf24";
+      pct = 45;
+    } else {
+      label = "Critique";
+      color = "#f87171";
+      pct = 18;
+    }
+  }
+
+  const sinrNote = sinrVal !== null && !Number.isNaN(sinrVal) ? ` • SINR ${sinrVal} dB` : "";
+  const hint = `RSRP idéal >= -80 dBm (critique < -105 dBm)${sinrNote}`;
+  return { label, color, pct, hint };
 }
 
 function _assessLatencyQuality(ms) {
@@ -1008,9 +1049,10 @@ class DomoLinkBoxPanel extends HTMLElement {
         .actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; }
         .actions button, .actions select { flex-shrink: 0; }
         .topbar #btn-refresh { padding: 6px 11px; font-size: 12px; }
-        select, input[type="search"] {
+        select, input[type="search"], input[type="text"], input[type="tel"], textarea {
           background: #0d1117; color: #e6edf3; border: 1px solid rgba(255, 255, 255, 0.14);
           border-radius: 10px; padding: 8px 12px; font-size: 13px; outline: none;
+          font-family: inherit;
         }
         button {
           cursor: pointer; border: 1px solid rgba(255, 255, 255, 0.12);
@@ -1256,6 +1298,10 @@ class DomoLinkBoxPanel extends HTMLElement {
     const hasDsl = !hasOptic && lineDiag.dsl_noise_down_db !== null && lineDiag.dsl_noise_down_db !== undefined;
     const opticQual = hasOptic ? _assessOpticalQuality(lineDiag.sfp_rx_power_dbm, lineDiag.sfp_tx_power_dbm) : null;
     const dslQual = hasDsl ? _assessDslQuality(lineDiag.dsl_noise_down_db) : null;
+    const cellular = box.cellular && typeof box.cellular === "object" ? box.cellular : null;
+    const cellQual = cellular ? _assessCellularQuality(cellular.rsrp_dbm, cellular.sinr_db) : null;
+    const smsMessages = Array.isArray(box.sms_messages) ? box.sms_messages : [];
+    const unreadSmsCount = smsMessages.filter((m) => m.unread).length;
 
     const selectorHtml = this._boxes.length > 1
       ? `<select id="sel-box">${this._boxes
@@ -1378,6 +1424,13 @@ class DomoLinkBoxPanel extends HTMLElement {
                   }</button>`
                 : ""
             }
+            ${
+              caps.supports_mobile_data_toggle
+                ? `<button id="btn-toggle-mobile-data" ${this._busy ? "disabled" : ""}>${
+                    cellular && cellular.mobile_data_enabled === false ? "Activer Data 4G/5G" : "Désactiver Data 4G/5G"
+                  }</button>`
+                : ""
+            }
             <button class="danger" id="btn-ask-reboot">Redémarrer la Box</button>
           </div>
         </div>
@@ -1426,7 +1479,50 @@ class DomoLinkBoxPanel extends HTMLElement {
                         </span>
                         <div class="qual-hint">${_escapeHtml(dslQual.hint)}</div>
                       </div>`
-                    : "Métriques physiques optiques/DSL non exposées par cette box"
+                    : cellular
+                      ? `<div style="display:flex;flex-direction:column;gap:4px;">
+                          <div>
+                            <strong style="color:#f0f6fc;">Radio Cellulaire &amp; SIM</strong>
+                            ${
+                              cellQual
+                                ? `<span class="qual-row">
+                                    <span class="qual-badge" style="color:${cellQual.color};">${_escapeHtml(cellQual.label)}</span>
+                                    <span class="qual-bar-track"><span class="qual-bar-fill" style="width:${cellQual.pct}%;background:${cellQual.color};"></span></span>
+                                  </span>`
+                                : ""
+                            }
+                          </div>
+                          <div>
+                            Opérateur : <strong style="color:#e6edf3">${_escapeHtml(cellular.operator_name || cellular.plmn || "—")}</strong>${
+                              cellular.operator_name && cellular.plmn ? ` (${_escapeHtml(cellular.plmn)})` : ""
+                            }${
+                              cellular.band ? ` • Bande : <strong style="color:#e6edf3">${_escapeHtml(cellular.band)}</strong>` : ""
+                            }
+                          </div>
+                          <div>
+                            RSRP : <strong style="color:#e6edf3">${cellular.rsrp_dbm !== null && cellular.rsrp_dbm !== undefined ? `${_escapeHtml(cellular.rsrp_dbm)} dBm` : "—"}</strong>
+                            • RSRQ : <strong style="color:#e6edf3">${cellular.rsrq_db !== null && cellular.rsrq_db !== undefined ? `${_escapeHtml(cellular.rsrq_db)} dB` : "—"}</strong>
+                            • SINR : <strong style="color:#e6edf3">${cellular.sinr_db !== null && cellular.sinr_db !== undefined ? `${_escapeHtml(cellular.sinr_db)} dB` : "—"}</strong>
+                          </div>
+                          ${
+                            (cellular.nr_rsrp_dbm !== null && cellular.nr_rsrp_dbm !== undefined) ||
+                            (cellular.nr_sinr_db !== null && cellular.nr_sinr_db !== undefined)
+                              ? `<div>
+                                  5G NR RSRP : <strong style="color:#e6edf3">${cellular.nr_rsrp_dbm !== null && cellular.nr_rsrp_dbm !== undefined ? `${_escapeHtml(cellular.nr_rsrp_dbm)} dBm` : "—"}</strong>
+                                  • 5G NR SINR : <strong style="color:#e6edf3">${cellular.nr_sinr_db !== null && cellular.nr_sinr_db !== undefined ? `${_escapeHtml(cellular.nr_sinr_db)} dB` : "—"}</strong>
+                                </div>`
+                              : ""
+                          }
+                          <div>
+                            SIM : <strong style="color:#e6edf3">${_escapeHtml(cellular.sim_status || "—")}</strong>${
+                              cellular.data_used_month_bytes !== null && cellular.data_used_month_bytes !== undefined
+                                ? ` • Data mensuelle : <strong style="color:#e6edf3">${_escapeHtml(_formatBytesGb(cellular.data_used_month_bytes))}</strong>`
+                                : ""
+                            }
+                          </div>
+                          ${cellQual ? `<div class="qual-hint">${_escapeHtml(cellQual.hint)}</div>` : ""}
+                        </div>`
+                      : "Métriques physiques optiques/DSL non exposées par cette box"
               }
             </div>
           </div>
@@ -1596,6 +1692,64 @@ class DomoLinkBoxPanel extends HTMLElement {
                           <td>${_escapeHtml(c.duration_seconds)} s</td>
                         </tr>`
                       )
+                      .join("")
+              }
+            </tbody>
+          </table>
+          </div>
+        </div>
+      `;
+    } else if (this._activeTab === "sms" && caps.supports_sms) {
+      tabContent = `
+        ${
+          caps.supports_sms_send
+            ? `<div class="card" style="margin-bottom:16px;">
+                <strong style="display:block;margin-bottom:10px;">Envoyer un SMS</strong>
+                <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-start;">
+                  <input type="tel" id="inp-sms-phone" placeholder="Numéro (ex: +33612345678)" style="flex:1 1 200px;min-width:180px;" ${this._busy ? "disabled" : ""} />
+                  <textarea id="inp-sms-body" rows="2" placeholder="Votre message SMS..." style="flex:3 1 320px;min-width:240px;resize:vertical;" ${this._busy ? "disabled" : ""}></textarea>
+                  <button class="primary" id="btn-send-sms" ${this._busy ? "disabled" : ""}>✉️ Envoyer</button>
+                </div>
+              </div>`
+            : ""
+        }
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+            <strong>Messages SMS (${smsMessages.length}${unreadSmsCount > 0 ? ` • ${unreadSmsCount} non lu${unreadSmsCount > 1 ? "s" : ""}` : ""})</strong>
+          </div>
+          <div class="table-wrap">
+          <table>
+            <thead><tr><th>Date</th><th>Numéro</th><th>Message</th><th>Statut</th><th></th></tr></thead>
+            <tbody>
+              ${
+                smsMessages.length === 0
+                  ? '<tr><td colspan="5" style="color:#8b949e;">Aucun SMS enregistré.</td></tr>'
+                  : smsMessages
+                      .map((m) => {
+                        const smsId = m.id ?? m.index ?? "";
+                        const phone = m.number ?? m.phone ?? "—";
+                        const body = m.content ?? m.body ?? m.text ?? "";
+                        const date = m.timestamp_iso ?? m.date ?? "—";
+                        return `<tr>
+                          <td style="white-space:nowrap;">${_escapeHtml(date)}</td>
+                          <td><strong>${_escapeHtml(phone)}</strong></td>
+                          <td style="white-space:pre-wrap;word-break:break-word;max-width:460px;">${_escapeHtml(body)}</td>
+                          <td>${
+                            m.unread
+                              ? '<span class="qual-badge" style="color:#fbbf24;">Non lu</span>'
+                              : m.direction === "sent"
+                                ? '<span class="sub">Envoyé</span>'
+                                : '<span class="sub">Lu</span>'
+                          }</td>
+                          <td style="text-align:right;">
+                            ${
+                              smsId !== ""
+                                ? `<button class="danger remote-btn btn-delete-sms" data-sms-id="${_escapeHtml(smsId)}" ${this._busy ? "disabled" : ""} title="Supprimer ce SMS">🗑</button>`
+                                : ""
+                            }
+                          </td>
+                        </tr>`;
+                      })
                       .join("")
               }
             </tbody>
@@ -1988,6 +2142,21 @@ class DomoLinkBoxPanel extends HTMLElement {
                     ? `<span class="st-glass-badge-sm" style="border-color:${opticQual.txColor}66;"><span style="color:${opticQual.txColor};">${_escapeHtml(opticQual.txStatus)}</span></span>`
                     : ""
                 }
+                ${
+                  cellular && cellular.network_type
+                    ? `<span class="st-glass-badge-sm" style="border-color:${theme.accent}66;"><span style="color:${theme.accent};">${_escapeHtml(cellular.network_type)}</span></span>`
+                    : ""
+                }
+                ${
+                  cellular && cellular.rsrp_dbm !== null && cellular.rsrp_dbm !== undefined && cellQual
+                    ? `<span class="st-glass-badge-sm" style="border-color:${cellQual.color}66;"><span style="color:${cellQual.color};">RSRP ${_escapeHtml(cellular.rsrp_dbm)} dBm</span></span>`
+                    : ""
+                }
+                ${
+                  cellular && cellular.band
+                    ? `<span class="st-glass-badge-sm" style="border-color:rgba(148,163,184,0.45);"><span style="color:#cbd5e1;">${_escapeHtml(cellular.band)}</span></span>`
+                    : ""
+                }
               </div>
               ${
                 speedtest && (speedtest.download_mbps || speedtest.upload_mbps || speedtest.latency_ms)
@@ -2061,6 +2230,11 @@ class DomoLinkBoxPanel extends HTMLElement {
           ${
             caps.supports_call_log
               ? `<button class="tab ${this._activeTab === "calls" ? "active" : ""}" data-tab="calls">Téléphonie</button>`
+              : ""
+          }
+          ${
+            caps.supports_sms
+              ? `<button class="tab ${this._activeTab === "sms" ? "active" : ""}" data-tab="sms">💬 SMS${unreadSmsCount > 0 ? ` (${unreadSmsCount})` : ""}</button>`
               : ""
           }
         </div>
@@ -2451,6 +2625,54 @@ class DomoLinkBoxPanel extends HTMLElement {
           "Journal d'appels effacé"
         );
     }
+
+    const btnToggleMobileData = sr.getElementById("btn-toggle-mobile-data");
+    if (btnToggleMobileData) {
+      btnToggleMobileData.onclick = () =>
+        this._callAdminWs(
+          {
+            type: "domolink_box/set_mobile_data",
+            entry_id: box.entry_id,
+            enabled: !(box.cellular && box.cellular.mobile_data_enabled),
+          },
+          "Données mobiles mises à jour"
+        );
+    }
+
+    const btnSendSms = sr.getElementById("btn-send-sms");
+    if (btnSendSms) {
+      btnSendSms.onclick = () => {
+        const phoneEl = sr.getElementById("inp-sms-phone");
+        const bodyEl = sr.getElementById("inp-sms-body");
+        const phone = phoneEl ? phoneEl.value.trim() : "";
+        const message = bodyEl ? bodyEl.value.trim() : "";
+        if (!phone || !message) {
+          this._showToast("Veuillez saisir un numéro et un message", true);
+          return;
+        }
+        this._callAdminWs(
+          {
+            type: "domolink_box/send_sms",
+            entry_id: box.entry_id,
+            phone,
+            message,
+          },
+          "SMS envoyé"
+        );
+      };
+    }
+
+    sr.querySelectorAll(".btn-delete-sms").forEach((btn) => {
+      btn.onclick = () =>
+        this._callAdminWs(
+          {
+            type: "domolink_box/delete_sms",
+            entry_id: box.entry_id,
+            sms_id: btn.dataset.smsId,
+          },
+          "SMS supprimé"
+        );
+    });
 
     sr.querySelectorAll(".btn-wol").forEach((btn) => {
       btn.onclick = (e) => {
