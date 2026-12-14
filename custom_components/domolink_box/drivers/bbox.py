@@ -379,7 +379,31 @@ class BboxDriver(BaseBoxDriver):
 
         guest_blk = ssid_block.get("guest") if isinstance(ssid_block.get("guest"), dict) else {}
         guest_on = safe_int(guest_blk.get("enable")) == 1
-        wifi_on = bool(bands) or safe_int(w_root.get("enable"), 1 if w_root else 0) == 1
+
+        radio_enable = radio.get("enable")
+        root_enable = w_root.get("enable")
+        primary_ssid_flags: list[int] = []
+        for b_key in ("24", "5", "6"):
+            blk = ssid_block.get(b_key)
+            if isinstance(blk, dict):
+                if blk.get("enable") is not None:
+                    primary_ssid_flags.append(safe_int(blk.get("enable")))
+                elif isinstance(blk.get("id"), dict) and blk["id"].get("enable") is not None:
+                    primary_ssid_flags.append(safe_int(blk["id"].get("enable")))
+
+        if root_enable is not None:
+            wifi_on = safe_int(root_enable) == 1
+        elif radio_enable is not None:
+            wifi_on = safe_int(radio_enable) == 1
+        elif bands or any(isinstance(radio.get(k), dict) for k in ("24", "5", "6")):
+            wifi_on = bool(bands)
+        elif primary_ssid_flags:
+            wifi_on = any(flag == 1 for flag in primary_ssid_flags)
+        else:
+            wifi_on = False
+
+        if wifi_on and primary_ssid_flags and not any(flag == 1 for flag in primary_ssid_flags):
+            wifi_on = False
 
         wifi = WifiStatus(
             enabled=wifi_on,

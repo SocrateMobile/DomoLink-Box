@@ -524,3 +524,41 @@ def test_cellular_sensors_audit_ookla_and_zero_pii() -> None:
     servers: list[SpeedTestServer] = asyncio.run(async_fetch_ookla_servers(sess, operator="Free"))
     assert servers[0].sponsor == "Iliad Free SAS"
     assert servers[0].operator_match is True
+
+
+def test_bbox_wifi6_disabled_state() -> None:
+    """Bbox WiFi 6 with disabled radios/SSIDs and no root enable key reports wifi.enabled=False."""
+    from custom_components.domolink_box.drivers.bbox import BboxDriver
+
+    def respond(method: str, url: str, kwargs: dict[str, Any]) -> _FakeResponse:
+        if "login" in url:
+            return _FakeResponse(text=json.dumps({}))
+        if url.endswith("/device"):
+            return _FakeResponse(text=json.dumps([{"device": {"modelname": "F@st5330b-r1", "running": {"uptime": 100}}}]))
+        if url.endswith("/wireless"):
+            return _FakeResponse(
+                text=json.dumps(
+                    [
+                        {
+                            "wireless": {
+                                "radio": {"24": {"enable": 0}, "5": {"enable": 0}, "6": {"enable": 0}},
+                                "ssid": {
+                                    "24": {"id": {"ssid": "Bbox-WiFi6", "enable": 0}},
+                                    "5": {"id": {"ssid": "Bbox-WiFi6", "enable": 0}},
+                                    "guest": {"enable": 0},
+                                },
+                            }
+                        }
+                    ]
+                )
+            )
+        return _FakeResponse(text=json.dumps([]))
+
+    async def _run() -> None:
+        drv = BboxDriver(_FakeSession(respond), "mabbox.bytel.fr", 443, True, "pw")
+        drv._authenticated = True
+        snap = await drv.async_fetch_snapshot()
+        assert snap.wifi.enabled is False
+        assert snap.wifi.bands_active == []
+
+    asyncio.run(_run())

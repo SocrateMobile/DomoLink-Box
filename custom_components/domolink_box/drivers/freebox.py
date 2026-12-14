@@ -348,7 +348,10 @@ class FreeboxDriver(BaseBoxDriver):
                 raise BoxAuthError(f"Freebox auth error ({code}): {data.get('msg')}")
             if code == "insufficient_rights":
                 raise BoxDriverError(
-                    f"Freebox insufficient rights on {path}: {data.get('msg')}"
+                    "Permissions Freebox OS insuffisantes : ouvrez http://mafreebox.freebox.fr "
+                    "→ Paramètres de la Freebox → Gestion des accès → Applications → DomoLink Box, "
+                    "puis cochez « Modification des réglages de la Freebox » et « Accès au journal d'appels » "
+                    f"({path})."
                 )
             raise BoxDriverError(f"Freebox API error on {path} ({code}): {data.get('msg')}")
 
