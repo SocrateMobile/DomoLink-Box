@@ -62,6 +62,13 @@ class NetgearLteDriver(BaseBoxDriver):
         self._soap_authed: bool = False
         self._auth_lock = asyncio.Lock()
 
+    def _alternate_endpoints(self) -> list[tuple[bool, int]]:
+        """Include Netgear Orbi LBR20 SOAP port 5000 alongside HTTP 80 and HTTPS 443."""
+        alts = list(super()._alternate_endpoints())
+        if (False, 5000) not in alts and not (not self.use_https and self.port == 5000):
+            alts.append((False, 5000))
+        return alts
+
     def _origin(self, use_https: bool, port: int) -> str:
         scheme = "https" if use_https else "http"
         default_port = 443 if use_https else 80

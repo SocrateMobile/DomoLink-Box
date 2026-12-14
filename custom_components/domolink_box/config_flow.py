@@ -142,7 +142,7 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         options.append(
             selector.SelectOptionDict(
                 value=MANUAL_CHOICE,
-                label="Configuration manuelle (Autre IP / Opérateur)",
+                label="Configuration manuelle (Autre IP / Tailscale / Opérateur)",
             )
         )
 
