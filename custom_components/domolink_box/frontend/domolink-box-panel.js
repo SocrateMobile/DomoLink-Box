@@ -661,6 +661,7 @@ class DomoLinkBoxPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._hass = null;
     this._boxes = [];
+    this._version = "";
     this._selectedEntryId = "";
     this._activeTab = "overview";
     this._hostSearch = "";
@@ -726,6 +727,9 @@ class DomoLinkBoxPanel extends HTMLElement {
     this._lastFetch = now;
     try {
       const res = await this._hass.callWS({ type: "domolink_box/get_snapshot" });
+      if (res && res.version) {
+        this._version = String(res.version);
+      }
       this._boxes = (res && Array.isArray(res.boxes)) ? res.boxes : [];
       if (this._boxes.length && !this._boxes.some((b) => b.entry_id === this._selectedEntryId)) {
         this._selectedEntryId = this._boxes[0].entry_id;
@@ -1043,6 +1047,12 @@ class DomoLinkBoxPanel extends HTMLElement {
         .badge-op {
           padding: 4px 10px; border-radius: 999px; font-size: 10px; font-weight: 700;
           letter-spacing: 0.08em; background: var(--accent); color: #fff; flex-shrink: 0;
+        }
+        .title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .badge-ver {
+          padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+          background: rgba(255, 255, 255, 0.07); color: #8b949e;
+          border: 1px solid rgba(255, 255, 255, 0.12); white-space: nowrap; flex-shrink: 0;
         }
         h1 { margin: 0; font-size: 18px; font-weight: 700; color: #f0f6fc; white-space: nowrap; }
         .sub { font-size: 11px; color: #8b949e; margin-top: 2px; }
@@ -2122,7 +2132,10 @@ class DomoLinkBoxPanel extends HTMLElement {
             ${renderHardwareSvg("box", dev.operator, dev.model_name, theme.accent, 46)}
             <span class="badge-op">${_escapeHtml(theme.badge)}</span>
             <div>
-              <h1>${_escapeHtml(dev.model_name || theme.label)}</h1>
+              <div class="title-row">
+                <h1>${_escapeHtml(dev.model_name || theme.label)}</h1>
+                ${this._version ? `<span class="badge-ver" title="Version de l'intégration DomoLink Box">v${_escapeHtml(this._version)}</span>` : ""}
+              </div>
               <div class="sub">DomoLink Box • Supervision 100 % Locale (Zéro Cloud)</div>
             </div>
           </div>
