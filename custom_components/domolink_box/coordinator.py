@@ -417,6 +417,38 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                 if alias.get("tag"):
                     h.custom_tag = alias["tag"]
 
+        # Propagate host aliases to Wi-Fi repeaters, TV players, and parent_node_name
+        host_by_norm_id = {
+            h.mac.replace(":", "").lower(): h for h in snap.hosts if h.mac
+        }
+        host_by_ip = {h.ipv4: h for h in snap.hosts if h.ipv4}
+        for r in snap.repeaters:
+            rep_alias = self.store.get_alias(r.mac) if r.mac else None
+            if not rep_alias and r.id:
+                matched_h = host_by_norm_id.get(r.id.replace(":", "").lower())
+                if matched_h is not None:
+                    rep_alias = self.store.get_alias(matched_h.mac)
+            if not rep_alias and r.ipv4:
+                matched_h = host_by_ip.get(r.ipv4)
+                if matched_h is not None:
+                    rep_alias = self.store.get_alias(matched_h.mac)
+            if rep_alias and rep_alias.get("name"):
+                r.name = rep_alias["name"]
+
+        for p in snap.players:
+            pl_alias = self.store.get_alias(p.mac) if p.mac else None
+            if not pl_alias and p.ipv4:
+                matched_h = host_by_ip.get(p.ipv4)
+                if matched_h is not None:
+                    pl_alias = self.store.get_alias(matched_h.mac)
+            if pl_alias and pl_alias.get("name"):
+                p.name = pl_alias["name"]
+
+        rep_name_by_id = {r.id: r.name for r in snap.repeaters if r.id and r.name}
+        for h in snap.hosts:
+            if h.parent_node_id and h.parent_node_id in rep_name_by_id:
+                h.parent_node_name = rep_name_by_id[h.parent_node_id]
+
         snap.audit_score, snap.audit_issues = compute_network_audit(snap)
         await self._evaluate_wifi_schedule(snap)
         return snap

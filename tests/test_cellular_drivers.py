@@ -608,3 +608,63 @@ def test_sfr_box10_ftth_and_wifi7_parsing() -> None:
         assert snap2.wan.rate_up_kbps > 0.0
 
     asyncio.run(_run())
+
+
+def test_repeater_and_player_inherit_host_alias() -> None:
+    """Repeaters, TV players, and parent_node_name inherit custom aliases set on LAN hosts."""
+    import types
+    from custom_components.domolink_box.coordinator import DomoLinkBoxCoordinator
+    from custom_components.domolink_box.models import LanHost, TvPlayer, WifiRepeater
+
+    snap = BoxSnapshot(
+        device=BoxDeviceInfo(operator="freebox", model_name="Freebox Pop", firmware_version="4.8", serial_or_uid="FB1"),
+        capabilities=BoxCapabilities(supports_repeaters=True, supports_tv_players=True),
+        wan=WanStatus(connected=True, link_type="ftth"),
+        wifi=WifiStatus(enabled=True),
+        hosts=[
+            LanHost(mac="AA:BB:CC:DD:EE:02", hostname="Répéteur #2", ipv4="192.168.1.20", active=True),
+            LanHost(mac="AA:BB:CC:DD:EE:99", hostname="iPhone", ipv4="192.168.1.50", active=True, parent_node_id="aabbccddee02", parent_node_name="Répéteur #2"),
+        ],
+        repeaters=[
+            WifiRepeater(id="aabbccddee02", name="Répéteur #2", mac="AA:BB:CC:DD:EE:02", ipv4="192.168.1.20", online=True),
+        ],
+        players=[
+            TvPlayer(id="stb1", name="Player #1", mac="AA:BB:CC:DD:EE:03", ipv4="192.168.1.30", online=True),
+        ],
+    )
+
+    class _FakeDriver:
+        async def async_fetch_snapshot(self) -> BoxSnapshot:
+            return snap
+
+    class _FakeStore:
+        async def async_load(self) -> None:
+            return None
+
+        async def async_process_hosts(self, macs: list[str]) -> list[str]:
+            return []
+
+        def is_unacknowledged(self, mac: str) -> bool:
+            return False
+
+        def get_alias(self, mac: str | None) -> dict[str, str] | None:
+            if not mac:
+                return None
+            if mac.upper() == "AA:BB:CC:DD:EE:02":
+                return {"name": "Répéteur Salon", "tag": "wifi"}
+            if mac.upper() == "AA:BB:CC:DD:EE:03":
+                return {"name": "Player TV Chambre", "tag": "tv"}
+            return None
+
+    hass = types.SimpleNamespace(bus=None, data={}, config_entries=types.SimpleNamespace())
+    entry = types.SimpleNamespace(entry_id="e1", data={"operator": "freebox", "host": "192.168.1.254"}, options={})
+    coord = DomoLinkBoxCoordinator(hass, entry, _FakeDriver())  # type: ignore[arg-type]
+    coord.store = _FakeStore()  # type: ignore[assignment]
+
+    async def _run() -> None:
+        res = await coord._async_update_data()
+        assert res.repeaters[0].name == "Répéteur Salon"
+        assert res.players[0].name == "Player TV Chambre"
+        assert res.hosts[1].parent_node_name == "Répéteur Salon"
+
+    asyncio.run(_run())
