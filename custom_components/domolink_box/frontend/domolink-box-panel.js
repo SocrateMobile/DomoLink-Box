@@ -850,6 +850,135 @@ function _renderSpeedtestHistoryChart(stHistory) {
   `;
 }
 
+function _renderDiagResult(res) {
+  if (!res || typeof res !== "object") return "";
+  const ok = Boolean(res.ok);
+  const target = _escapeHtml(res.target || res.hostname || "");
+  const rawDetails = res.raw
+    ? `<details style="margin-top:10px;"><summary class="sub" style="cursor:pointer;">Voir la sortie brute</summary><pre style="margin-top:8px;padding:10px;border-radius:8px;background:rgba(0,0,0,0.28);font-size:11px;overflow-x:auto;color:#e6edf3;">${_escapeHtml(res.raw)}</pre></details>`
+    : "";
+
+  // 1. Ping result
+  if (Array.isArray(res.rtts_ms)) {
+    const rtts = res.rtts_ms.map((v) => Number(v)).filter((v) => !Number.isNaN(v));
+    const maxRtt = Math.max(1, ...rtts);
+    const loss = res.packet_loss_pct !== undefined && res.packet_loss_pct !== null ? Number(res.packet_loss_pct) : null;
+    return `
+      <div style="margin-top:12px;padding:14px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid ${ok ? "rgba(52,211,153,0.35)" : "rgba(248,113,113,0.4)"};">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div>
+            <span class="status-pill ${ok ? "ok" : "ko"}">${ok ? "● Joignable" : "● Injoignable"}</span>
+            <strong style="margin-left:8px;">Ping → <code>${target}</code></strong>
+          </div>
+          <span class="sub">${_escapeHtml(res.received ?? rtts.length)} / ${_escapeHtml(res.count ?? rtts.length)} paquets reçus</span>
+        </div>
+        <div class="st-glass-badges" style="justify-content:flex-start;margin-top:10px;">
+          <span class="st-glass-badge" style="border-color:rgba(52,211,153,0.45);"><span style="color:#34d399;">Min</span> ${res.min_ms !== null && res.min_ms !== undefined ? `${_escapeHtml(Number(res.min_ms).toFixed(2))} ms` : "—"}</span>
+          <span class="st-glass-badge" style="border-color:rgba(56,189,248,0.45);"><span style="color:#38bdf8;">Moy</span> ${res.avg_ms !== null && res.avg_ms !== undefined ? `${_escapeHtml(Number(res.avg_ms).toFixed(2))} ms` : "—"}</span>
+          <span class="st-glass-badge" style="border-color:rgba(192,132,252,0.45);"><span style="color:#c084fc;">Max</span> ${res.max_ms !== null && res.max_ms !== undefined ? `${_escapeHtml(Number(res.max_ms).toFixed(2))} ms` : "—"}</span>
+          <span class="st-glass-badge" style="border-color:${loss && loss > 0 ? "rgba(248,113,113,0.45)" : "rgba(52,211,153,0.45)"};"><span style="color:${loss && loss > 0 ? "#f87171" : "#34d399"};">Perte</span> ${loss !== null ? `${_escapeHtml(loss)}%` : "—"}</span>
+        </div>
+        ${
+          rtts.length > 0
+            ? `<div style="margin-top:12px;display:flex;flex-direction:column;gap:5px;">
+                ${rtts
+                  .map((v, i) => {
+                    const pct = Math.max(6, Math.round((v / maxRtt) * 100));
+                    const col = v < 15 ? "#34d399" : v < 45 ? "#38bdf8" : "#fbbf24";
+                    return `<div style="display:flex;align-items:center;gap:8px;font-size:11px;">
+                      <span class="sub" style="width:44px;">Seq #${i + 1}</span>
+                      <div style="flex:1;height:7px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;">
+                        <div style="height:100%;width:${pct}%;background:${col};border-radius:999px;"></div>
+                      </div>
+                      <strong style="width:62px;text-align:right;color:${col};">${v.toFixed(2)} ms</strong>
+                    </div>`;
+                  })
+                  .join("")}
+              </div>`
+            : (res.error ? `<div class="sub" style="color:#f87171;margin-top:8px;">Erreur : ${_escapeHtml(res.error)}</div>` : "")
+        }
+        ${rawDetails}
+      </div>
+    `;
+  }
+
+  // 2. DNS result
+  if (Array.isArray(res.addresses)) {
+    return `
+      <div style="margin-top:12px;padding:14px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid ${ok ? "rgba(52,211,153,0.35)" : "rgba(248,113,113,0.4)"};">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div>
+            <span class="status-pill ${ok ? "ok" : "ko"}">${ok ? "● Résolu" : "● Échec DNS"}</span>
+            <strong style="margin-left:8px;">DNS → <code>${target}</code></strong>
+          </div>
+          ${res.latency_ms !== undefined ? `<span class="st-glass-badge-sm">⏱ ${_escapeHtml(Number(res.latency_ms).toFixed(1))} ms</span>` : ""}
+        </div>
+        <div class="st-glass-badges" style="justify-content:flex-start;margin-top:10px;">
+          ${
+            res.addresses.length === 0
+              ? `<span class="sub" style="color:#f87171;">${_escapeHtml(res.error || "Aucune adresse retournée")}</span>`
+              : res.addresses.map((ip) => `<span class="st-glass-badge"><code>${_escapeHtml(ip)}</code></span>`).join("")
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  // 3. Port scan result
+  if (Array.isArray(res.open_ports)) {
+    const portLabels = { 22: "SSH", 53: "DNS", 80: "HTTP", 443: "HTTPS", 445: "SMB", 554: "RTSP", 1883: "MQTT", 8080: "HTTP-Alt", 8123: "Home Assistant", 8443: "HTTPS-Alt" };
+    const scanned = Array.isArray(res.ports_scanned) ? res.ports_scanned : res.open_ports;
+    return `
+      <div style="margin-top:12px;padding:14px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid rgba(56,189,248,0.35);">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <strong>🔎 Scan Ports → <code>${target}</code></strong>
+          <span class="sub">${res.open_ports.length} ouvert(s) sur ${scanned.length} testé(s)</span>
+        </div>
+        <div class="st-glass-badges" style="justify-content:flex-start;margin-top:10px;">
+          ${scanned
+            .map((p) => {
+              const isOpen = res.open_ports.includes(p);
+              const lbl = portLabels[p] ? ` ${portLabels[p]}` : "";
+              return `<span class="st-glass-badge-sm" style="border-color:${isOpen ? "rgba(52,211,153,0.55)" : "rgba(148,163,184,0.22)"};color:${isOpen ? "#34d399" : "#8b949e"};">${isOpen ? "●" : "○"} ${p}${lbl}</span>`;
+            })
+            .join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  // 4. Traceroute result
+  if (Array.isArray(res.hops)) {
+    return `
+      <div style="margin-top:12px;padding:14px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid ${ok ? "rgba(52,211,153,0.35)" : "rgba(248,113,113,0.4)"};">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div>
+            <span class="status-pill ${ok ? "ok" : "ko"}">${ok ? "● Route tracée" : "● Indisponible"}</span>
+            <strong style="margin-left:8px;">Traceroute → <code>${target}</code></strong>
+          </div>
+          <span class="sub">${res.hops.length} saut(s)</span>
+        </div>
+        ${
+          res.hops.length > 0
+            ? `<div class="table-wrap" style="margin-top:10px;"><table><thead><tr><th>#</th><th>Saut</th><th>Latence</th></tr></thead><tbody>${res.hops
+                .map((hp, idx) => `<tr><td>${_escapeHtml(hp.hop ?? idx + 1)}</td><td><code>${_escapeHtml(hp.host || hp.ip || hp.line || "*")}</code></td><td>${hp.rtt_ms !== undefined && hp.rtt_ms !== null ? `${_escapeHtml(hp.rtt_ms)} ms` : "—"}</td></tr>`)
+                .join("")}</tbody></table></div>`
+            : `<div class="sub" style="margin-top:8px;color:#f87171;">${_escapeHtml(res.error || "Aucun saut remonté")}</div>`
+        }
+        ${rawDetails}
+      </div>
+    `;
+  }
+
+  // Fallback / Error
+  return `
+    <div style="margin-top:12px;padding:12px;border-radius:12px;background:rgba(248,113,113,0.1);border:1px solid rgba(248,113,113,0.35);">
+      <strong style="color:#f87171;">${_escapeHtml(res.error || "Résultat diagnostic")}</strong>
+      ${rawDetails}
+    </div>
+  `;
+}
+
 function _renderStarTopology(dev, wan, wifi, repeaters, hosts, theme, showAll, meshFilter, zoom, pan) {
   const repList = Array.isArray(repeaters) ? repeaters : [];
   const hostList = Array.isArray(hosts) ? hosts : [];
@@ -2186,142 +2315,6 @@ class DomoLinkBoxPanel extends HTMLElement {
           </div>
         </div>
       `;
-    } else if (this._activeTab === "tools") {
-      const profiles = Array.isArray(this._familyProfiles)
-        ? this._familyProfiles
-        : (Array.isArray(box.family_profiles) ? box.family_profiles : []);
-      const diagRes = this._diagResult;
-      const multiWan = this._multiWan;
-
-      tabContent = `
-        <div class="card" style="margin-bottom:16px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
-            <div>
-              <strong>👨‍👩‍👧‍👦 Profils Famille &amp; Contrôle Parental groupé (${profiles.length})</strong>
-              <div class="sub">Coupez ou planifiez l'accès Internet de plusieurs appareils en un clic.</div>
-            </div>
-            ${
-              !caps.supports_host_block
-                ? '<span class="qual-badge" style="color:#fbbf24;">Blocage natif non supporté par cette box</span>'
-                : ""
-            }
-          </div>
-
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-bottom:16px;">
-            ${
-              profiles.length === 0
-                ? '<div class="sub">Aucun profil configuré. Créez un groupe (ex: Enfants, TV, Consoles) ci-dessous.</div>'
-                : profiles
-                    .map((pf) => {
-                      const macCount = Array.isArray(pf.macs) ? pf.macs.length : 0;
-                      const isBlk = Boolean(pf.blocked);
-                      return `<div style="padding:12px 14px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid ${isBlk ? "rgba(248,113,113,0.45)" : "rgba(52,211,153,0.35)"};">
-                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                          <strong>${_escapeHtml(pf.icon || "👨‍👩‍👧‍👦")} ${_escapeHtml(pf.name || "Profil")}</strong>
-                          <span class="status-pill ${isBlk ? "ko" : "ok"}">${isBlk ? "⛔ Bloqué" : "● Autorisé"}</span>
-                        </div>
-                        <div class="sub" style="margin-top:6px;">
-                          ${macCount} appareil${macCount > 1 ? "s" : ""}${
-                            pf.schedule_enabled
-                              ? ` • Plage coupure : ${_escapeHtml(pf.off_time || "22:00")} → ${_escapeHtml(pf.on_time || "07:00")}`
-                              : ""
-                          }
-                        </div>
-                        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
-                          <button class="btn-fp-toggle ${isBlk ? "primary" : "danger"}" data-fpid="${_escapeHtml(pf.id)}" data-blocked="${isBlk ? "0" : "1"}" ${this._busy ? "disabled" : ""}>
-                            ${isBlk ? "✓ Rétablir Internet" : "⛔ Couper Internet"}
-                          </button>
-                          <button class="btn-fp-del" data-fpid="${_escapeHtml(pf.id)}" ${this._busy ? "disabled" : ""}>🗑</button>
-                        </div>
-                      </div>`;
-                    })
-                    .join("")
-            }
-          </div>
-
-          <div style="padding-top:12px;border-top:1px solid rgba(255,255,255,0.08);">
-            <strong style="font-size:13px;">+ Créer un profil Famille</strong>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center;">
-              <select id="sel-fp-icon" style="width:74px;">
-                <option value="👨‍👩‍👧‍👦">👨‍👩‍👧‍👦</option>
-                <option value="🎮">🎮</option>
-                <option value="📺">📺</option>
-                <option value="📱">📱</option>
-                <option value="💻">💻</option>
-              </select>
-              <input id="inp-fp-name" type="text" placeholder="Nom du groupe (ex: Enfants)" style="flex:1 1 200px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 12px;" />
-              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
-                <input id="chk-fp-sched" type="checkbox" /> Coupure auto
-              </label>
-              <input id="inp-fp-off" type="time" value="22:00" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 8px;" />
-              <span class="sub">→</span>
-              <input id="inp-fp-on" type="time" value="07:00" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 8px;" />
-            </div>
-            <div class="sub" style="margin-top:8px;">Sélectionnez les appareils du profil :</div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px;max-height:130px;overflow-y:auto;margin-top:6px;padding:8px;border-radius:10px;background:rgba(255,255,255,0.03);">
-              ${hosts
-                .filter((h) => h.mac)
-                .slice(0, 60)
-                .map(
-                  (h) => `<label style="display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:999px;background:rgba(255,255,255,0.06);font-size:11px;cursor:pointer;">
-                    <input type="checkbox" class="chk-fp-mac" value="${_escapeHtml(h.mac)}" />
-                    <span>${_escapeHtml(h.hostname || h.mac)}</span>
-                  </label>`
-                )
-                .join("")}
-            </div>
-            <div style="margin-top:10px;">
-              <button class="primary" id="btn-save-fp" ${this._busy ? "disabled" : ""}>✓ Enregistrer le profil</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="card" style="margin-bottom:16px;">
-          <strong>🧰 Boîte à outils Diagnostic Réseau</strong>
-          <div class="sub" style="margin-top:4px;">Testez la connectivité, la résolution DNS, les ports ouverts ou la route vers une cible LAN/WAN.</div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center;">
-            <input id="inp-diag-target" type="text" value="${_escapeHtml(this._diagTarget || "1.1.1.1")}" placeholder="IP ou domaine (ex: 192.168.1.10 ou google.fr)" style="flex:1 1 240px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 12px;" />
-            <button class="btn-diag-run" data-tool="ping" ${this._diagLoading ? "disabled" : ""}>📶 Ping</button>
-            <button class="btn-diag-run" data-tool="dns" ${this._diagLoading ? "disabled" : ""}>🌐 DNS</button>
-            <button class="btn-diag-run" data-tool="port_scan" ${this._diagLoading ? "disabled" : ""}>🔎 Scan Ports</button>
-            <button class="btn-diag-run" data-tool="traceroute" ${this._diagLoading ? "disabled" : ""}>🗺️ Traceroute</button>
-          </div>
-          ${
-            this._diagLoading
-              ? '<div class="sub" style="margin-top:10px;">⏳ Diagnostic en cours...</div>'
-              : diagRes
-                ? `<pre style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(0,0,0,0.28);font-size:12px;overflow-x:auto;color:#e6edf3;">${_escapeHtml(JSON.stringify(diagRes, null, 2))}</pre>`
-                : ""
-          }
-        </div>
-
-        ${
-          multiWan && Array.isArray(multiWan.boxes)
-            ? `<div class="card">
-                <strong>🔀 Supervision Multi-WAN (${multiWan.online_boxes} / ${multiWan.total_boxes} en ligne)</strong>
-                <div class="table-wrap" style="margin-top:10px;">
-                  <table>
-                    <thead><tr><th>Box</th><th>Lien</th><th>État</th><th>DL / UL</th><th>Ping</th><th>Uptime 24h</th></tr></thead>
-                    <tbody>
-                      ${multiWan.boxes
-                        .map(
-                          (mb) => `<tr>
-                            <td><strong>${_escapeHtml(mb.model_name || mb.operator || "Box")}</strong></td>
-                            <td>${_escapeHtml((mb.link_type || "WAN").toUpperCase())}</td>
-                            <td>${mb.connected ? '<span class="pill-ok">● En ligne</span>' : '<span class="pill-ko">● Hors ligne</span>'}</td>
-                            <td>↓ ${_escapeHtml(_formatRate(mb.rate_down_kbps || 0))} / ↑ ${_escapeHtml(_formatRate(mb.rate_up_kbps || 0))}</td>
-                            <td>${mb.ping_ms !== null && mb.ping_ms !== undefined ? `${_escapeHtml(Number(mb.ping_ms).toFixed(1))} ms` : "—"}</td>
-                            <td>${mb.uptime_24h !== null && mb.uptime_24h !== undefined ? `${_escapeHtml(mb.uptime_24h)}%` : "—"}</td>
-                          </tr>`
-                        )
-                        .join("")}
-                    </tbody>
-                  </table>
-                </div>
-              </div>`
-            : ""
-        }
-      `;
     } else if (this._activeTab === "sms" && caps.supports_sms) {
       tabContent = `
         ${
@@ -2379,142 +2372,6 @@ class DomoLinkBoxPanel extends HTMLElement {
           </table>
           </div>
         </div>
-      `;
-    } else if (this._activeTab === "tools") {
-      const profiles = Array.isArray(this._familyProfiles)
-        ? this._familyProfiles
-        : (Array.isArray(box.family_profiles) ? box.family_profiles : []);
-      const diagRes = this._diagResult;
-      const multiWan = this._multiWan;
-
-      tabContent = `
-        <div class="card" style="margin-bottom:16px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
-            <div>
-              <strong>👨‍👩‍👧‍👦 Profils Famille &amp; Contrôle Parental groupé (${profiles.length})</strong>
-              <div class="sub">Coupez ou planifiez l'accès Internet de plusieurs appareils en un clic.</div>
-            </div>
-            ${
-              !caps.supports_host_block
-                ? '<span class="qual-badge" style="color:#fbbf24;">Blocage natif non supporté par cette box</span>'
-                : ""
-            }
-          </div>
-
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-bottom:16px;">
-            ${
-              profiles.length === 0
-                ? '<div class="sub">Aucun profil configuré. Créez un groupe (ex: Enfants, TV, Consoles) ci-dessous.</div>'
-                : profiles
-                    .map((pf) => {
-                      const macCount = Array.isArray(pf.macs) ? pf.macs.length : 0;
-                      const isBlk = Boolean(pf.blocked);
-                      return `<div style="padding:12px 14px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid ${isBlk ? "rgba(248,113,113,0.45)" : "rgba(52,211,153,0.35)"};">
-                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                          <strong>${_escapeHtml(pf.icon || "👨‍👩‍👧‍👦")} ${_escapeHtml(pf.name || "Profil")}</strong>
-                          <span class="status-pill ${isBlk ? "ko" : "ok"}">${isBlk ? "⛔ Bloqué" : "● Autorisé"}</span>
-                        </div>
-                        <div class="sub" style="margin-top:6px;">
-                          ${macCount} appareil${macCount > 1 ? "s" : ""}${
-                            pf.schedule_enabled
-                              ? ` • Plage coupure : ${_escapeHtml(pf.off_time || "22:00")} → ${_escapeHtml(pf.on_time || "07:00")}`
-                              : ""
-                          }
-                        </div>
-                        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
-                          <button class="btn-fp-toggle ${isBlk ? "primary" : "danger"}" data-fpid="${_escapeHtml(pf.id)}" data-blocked="${isBlk ? "0" : "1"}" ${this._busy ? "disabled" : ""}>
-                            ${isBlk ? "✓ Rétablir Internet" : "⛔ Couper Internet"}
-                          </button>
-                          <button class="btn-fp-del" data-fpid="${_escapeHtml(pf.id)}" ${this._busy ? "disabled" : ""}>🗑</button>
-                        </div>
-                      </div>`;
-                    })
-                    .join("")
-            }
-          </div>
-
-          <div style="padding-top:12px;border-top:1px solid rgba(255,255,255,0.08);">
-            <strong style="font-size:13px;">+ Créer un profil Famille</strong>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center;">
-              <select id="sel-fp-icon" style="width:74px;">
-                <option value="👨‍👩‍👧‍👦">👨‍👩‍👧‍👦</option>
-                <option value="🎮">🎮</option>
-                <option value="📺">📺</option>
-                <option value="📱">📱</option>
-                <option value="💻">💻</option>
-              </select>
-              <input id="inp-fp-name" type="text" placeholder="Nom du groupe (ex: Enfants)" style="flex:1 1 200px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 12px;" />
-              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
-                <input id="chk-fp-sched" type="checkbox" /> Coupure auto
-              </label>
-              <input id="inp-fp-off" type="time" value="22:00" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 8px;" />
-              <span class="sub">→</span>
-              <input id="inp-fp-on" type="time" value="07:00" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 8px;" />
-            </div>
-            <div class="sub" style="margin-top:8px;">Sélectionnez les appareils du profil :</div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px;max-height:130px;overflow-y:auto;margin-top:6px;padding:8px;border-radius:10px;background:rgba(255,255,255,0.03);">
-              ${hosts
-                .filter((h) => h.mac)
-                .slice(0, 60)
-                .map(
-                  (h) => `<label style="display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:999px;background:rgba(255,255,255,0.06);font-size:11px;cursor:pointer;">
-                    <input type="checkbox" class="chk-fp-mac" value="${_escapeHtml(h.mac)}" />
-                    <span>${_escapeHtml(h.hostname || h.mac)}</span>
-                  </label>`
-                )
-                .join("")}
-            </div>
-            <div style="margin-top:10px;">
-              <button class="primary" id="btn-save-fp" ${this._busy ? "disabled" : ""}>✓ Enregistrer le profil</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="card" style="margin-bottom:16px;">
-          <strong>🧰 Boîte à outils Diagnostic Réseau</strong>
-          <div class="sub" style="margin-top:4px;">Testez la connectivité, la résolution DNS, les ports ouverts ou la route vers une cible LAN/WAN.</div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center;">
-            <input id="inp-diag-target" type="text" value="${_escapeHtml(this._diagTarget || "1.1.1.1")}" placeholder="IP ou domaine (ex: 192.168.1.10 ou google.fr)" style="flex:1 1 240px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 12px;" />
-            <button class="btn-diag-run" data-tool="ping" ${this._diagLoading ? "disabled" : ""}>📶 Ping</button>
-            <button class="btn-diag-run" data-tool="dns" ${this._diagLoading ? "disabled" : ""}>🌐 DNS</button>
-            <button class="btn-diag-run" data-tool="port_scan" ${this._diagLoading ? "disabled" : ""}>🔎 Scan Ports</button>
-            <button class="btn-diag-run" data-tool="traceroute" ${this._diagLoading ? "disabled" : ""}>🗺️ Traceroute</button>
-          </div>
-          ${
-            this._diagLoading
-              ? '<div class="sub" style="margin-top:10px;">⏳ Diagnostic en cours...</div>'
-              : diagRes
-                ? `<pre style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(0,0,0,0.28);font-size:12px;overflow-x:auto;color:#e6edf3;">${_escapeHtml(JSON.stringify(diagRes, null, 2))}</pre>`
-                : ""
-          }
-        </div>
-
-        ${
-          multiWan && Array.isArray(multiWan.boxes)
-            ? `<div class="card">
-                <strong>🔀 Supervision Multi-WAN (${multiWan.online_boxes} / ${multiWan.total_boxes} en ligne)</strong>
-                <div class="table-wrap" style="margin-top:10px;">
-                  <table>
-                    <thead><tr><th>Box</th><th>Lien</th><th>État</th><th>DL / UL</th><th>Ping</th><th>Uptime 24h</th></tr></thead>
-                    <tbody>
-                      ${multiWan.boxes
-                        .map(
-                          (mb) => `<tr>
-                            <td><strong>${_escapeHtml(mb.model_name || mb.operator || "Box")}</strong></td>
-                            <td>${_escapeHtml((mb.link_type || "WAN").toUpperCase())}</td>
-                            <td>${mb.connected ? '<span class="pill-ok">● En ligne</span>' : '<span class="pill-ko">● Hors ligne</span>'}</td>
-                            <td>↓ ${_escapeHtml(_formatRate(mb.rate_down_kbps || 0))} / ↑ ${_escapeHtml(_formatRate(mb.rate_up_kbps || 0))}</td>
-                            <td>${mb.ping_ms !== null && mb.ping_ms !== undefined ? `${_escapeHtml(Number(mb.ping_ms).toFixed(1))} ms` : "—"}</td>
-                            <td>${mb.uptime_24h !== null && mb.uptime_24h !== undefined ? `${_escapeHtml(mb.uptime_24h)}%` : "—"}</td>
-                          </tr>`
-                        )
-                        .join("")}
-                    </tbody>
-                  </table>
-                </div>
-              </div>`
-            : ""
-        }
       `;
     } else if (this._activeTab === "equipments") {
       const repHtml = repeaters.length === 0
@@ -2822,7 +2679,7 @@ class DomoLinkBoxPanel extends HTMLElement {
             this._diagLoading
               ? '<div class="sub" style="margin-top:10px;">⏳ Diagnostic en cours...</div>'
               : diagRes
-                ? `<pre style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(0,0,0,0.28);font-size:12px;overflow-x:auto;color:#e6edf3;">${_escapeHtml(JSON.stringify(diagRes, null, 2))}</pre>`
+                ? _renderDiagResult(diagRes)
                 : ""
           }
         </div>
