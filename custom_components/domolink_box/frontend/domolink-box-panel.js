@@ -851,11 +851,13 @@ function _renderSpeedtestHistoryChart(stHistory) {
 }
 
 function _renderStarTopology(dev, wan, wifi, repeaters, hosts, theme, showAll, meshFilter, zoom, pan) {
+  const repList = Array.isArray(repeaters) ? repeaters : [];
+  const hostList = Array.isArray(hosts) ? hosts : [];
   const W = 980;
   const H = 660;
   const CX = 490;
   const CY = 330;
-  const R_REP = repeaters.length <= 2 ? 185 : 195;
+  const R_REP = repList.length <= 2 ? 185 : 195;
   const R_SAT_REP = 92;
   const R_SAT_GW = 122;
 
@@ -869,21 +871,21 @@ function _renderStarTopology(dev, wan, wifi, repeaters, hosts, theme, showAll, m
     return true;
   };
 
-  const activeHosts = hosts.filter(filterHost);
-  const repIds = new Set(repeaters.map((r) => r.id));
+  const activeHosts = hostList.filter(filterHost);
+  const repIds = new Set(repList.map((r) => r.id));
   const gwHostsAll = activeHosts.filter(
     (h) => !h.parent_node_id || h.parent_node_id === "gateway" || !repIds.has(h.parent_node_id)
   );
   // Exclude repeaters themselves from direct gateway satellite clutter if already shown as main nodes
-  const repMacs = new Set(repeaters.map((r) => String(r.mac || "").toUpperCase()).filter(Boolean));
+  const repMacs = new Set(repList.map((r) => String(r.mac || "").toUpperCase()).filter(Boolean));
   const gwDevices = gwHostsAll.filter((h) => !repMacs.has(String(h.mac || "").toUpperCase()));
 
   const lines = [];
   const nodes = [];
 
   // Place repeaters radially around center Box
-  const repPositions = repeaters.map((r, idx) => {
-    const angle = ((2 * Math.PI * idx) / Math.max(1, repeaters.length)) - Math.PI / 2;
+  const repPositions = repList.map((r, idx) => {
+    const angle = ((2 * Math.PI * idx) / Math.max(1, repList.length)) - Math.PI / 2;
     const rx = CX + R_REP * Math.cos(angle);
     const ry = CY + R_REP * Math.sin(angle);
     return { rep: r, x: rx, y: ry, angle };
@@ -2343,9 +2345,17 @@ class DomoLinkBoxPanel extends HTMLElement {
               <span><strong style="color:#f87171">●</strong> Hors ligne / Bloqué</span>
               <span>(Survolez un appareil ou cliquez sur un nœud)</span>
             </div>
-            <button id="btn-toggle-mesh-all">${this._meshShowAll ? "Vue synthétique" : `Tout afficher (${onlineHosts})`}</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button class="mesh-flt-btn ${this._meshFilter === "all" ? "primary" : ""}" data-mflt="all">Tous</button>
+              <button class="mesh-flt-btn ${this._meshFilter === "wifi" ? "primary" : ""}" data-mflt="wifi">Wi-Fi</button>
+              <button class="mesh-flt-btn ${this._meshFilter === "weak" ? "primary" : ""}" data-mflt="weak">Signal faible</button>
+              <button id="btn-mesh-zoom-out" title="Dézoomer">−</button>
+              <button id="btn-mesh-zoom-reset" title="Réinitialiser zoom">${Math.round((this._meshZoom || 1) * 100)}%</button>
+              <button id="btn-mesh-zoom-in" title="Zoomer">+</button>
+              <button id="btn-toggle-mesh-all">${this._meshShowAll ? "Vue synthétique" : `Tout afficher (${onlineHosts})`}</button>
+            </div>
           </div>
-          ${_renderStarTopology(dev, wan, repeaters, hosts, theme, this._meshShowAll)}
+          ${_renderStarTopology(dev, wan, wifi, repeaters, hosts, theme, this._meshShowAll, this._meshFilter, this._meshZoom, this._meshPan)}
         </div>
       `;
     } else if (this._activeTab === "network") {
@@ -2937,6 +2947,66 @@ class DomoLinkBoxPanel extends HTMLElement {
         this._meshShowAll = !this._meshShowAll;
         this._render();
       };
+    }
+    sr.querySelectorAll(".mesh-flt-btn").forEach((b) => {
+      b.onclick = () => {
+        this._meshFilter = b.dataset.mflt || "all";
+        this._render();
+      };
+    });
+    const btnZIn = sr.getElementById("btn-mesh-zoom-in");
+    if (btnZIn) {
+      btnZIn.onclick = () => {
+        this._meshZoom = Math.min(2.2, Number(((this._meshZoom || 1) + 0.2).toFixed(2)));
+        this._render();
+      };
+    }
+    const btnZOut = sr.getElementById("btn-mesh-zoom-out");
+    if (btnZOut) {
+      btnZOut.onclick = () => {
+        this._meshZoom = Math.max(0.6, Number(((this._meshZoom || 1) - 0.2).toFixed(2)));
+        this._render();
+      };
+    }
+    const btnZReset = sr.getElementById("btn-mesh-zoom-reset");
+    if (btnZReset) {
+      btnZReset.onclick = () => {
+        this._meshZoom = 1;
+        this._meshPan = { x: 0, y: 0 };
+        this._render();
+      };
+    }
+    const meshWrap = sr.getElementById("mesh-svg-wrap");
+    if (meshWrap) {
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      let origX = (this._meshPan && this._meshPan.x) || 0;
+      let origY = (this._meshPan && this._meshPan.y) || 0;
+      meshWrap.onmousedown = (e) => {
+        if (e.target && e.target.closest && e.target.closest("[data-node-kind]")) return;
+        dragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        origX = (this._meshPan && this._meshPan.x) || 0;
+        origY = (this._meshPan && this._meshPan.y) || 0;
+        meshWrap.classList.add("dragging");
+      };
+      meshWrap.onmousemove = (e) => {
+        if (!dragging) return;
+        this._meshPan = { x: origX + (e.clientX - startX), y: origY + (e.clientY - startY) };
+        const svgEl = meshWrap.querySelector("svg");
+        if (svgEl) {
+          svgEl.style.transform = `translate(${this._meshPan.x}px, ${this._meshPan.y}px) scale(${this._meshZoom || 1})`;
+        }
+      };
+      const stopDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        meshWrap.classList.remove("dragging");
+      };
+      meshWrap.onmouseup = stopDrag;
+      meshWrap.onmouseleave = stopDrag;
     }
 
     sr.querySelectorAll(".star-sat").forEach((sat) => {
