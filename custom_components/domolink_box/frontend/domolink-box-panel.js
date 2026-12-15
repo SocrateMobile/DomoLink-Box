@@ -1204,6 +1204,14 @@ class DomoLinkBoxPanel extends HTMLElement {
       : true;
   }
 
+  _setThemeMode(mode) {
+    this._themeMode = mode === "dark" || mode === "light" ? mode : "auto";
+    try {
+      localStorage.setItem("domolink_box_theme", this._themeMode);
+    } catch (_e) {}
+    this._render();
+  }
+
   connectedCallback() {
     this._render();
     this._fetchSnapshot(true);
