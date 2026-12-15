@@ -393,6 +393,7 @@ class FreeboxDriver(BaseBoxDriver):
             ddns_noip,
             ddns_dyndns,
             switch_raw,
+            phone_raw,
         ) = await asyncio.gather(
             self._raw_request("GET", "connection/"),
             self._raw_request("GET", "system/"),
@@ -416,6 +417,7 @@ class FreeboxDriver(BaseBoxDriver):
             self._optional_get("ddns/noip/"),
             self._optional_get("ddns/dyndns/"),
             self._optional_get("switch/status/"),
+            self._optional_get("phone/"),
         )
 
         conn = conn_resp.get("result") or {}
@@ -1022,6 +1024,56 @@ class FreeboxDriver(BaseBoxDriver):
                     link_up=wan.connected,
                     speed_mbps=safe_int(bw_down / 1_000_000, 0) or None,
                 ),
+            )
+
+        # Phone ports (FXS / DECT)
+        if isinstance(phone_raw, list) and phone_raw:
+            for ph in phone_raw:
+                if not isinstance(ph, dict):
+                    continue
+                ph_id = str(ph.get("id") or "phone")
+                ph_name = str(ph.get("name") or ph.get("type") or "Téléphone").strip()
+                ph_up = bool(ph.get("on_hook", True)) or str(ph.get("type") or "").lower() in ("fxs", "dect")
+                physical_ports.append(
+                    PhysicalPort(
+                        id=f"phone_{ph_id}",
+                        name=ph_name,
+                        port_type="phone",
+                        link_up=ph_up,
+                    )
+                )
+        elif capabilities.supports_call_log:
+            physical_ports.append(
+                PhysicalPort(
+                    id="phone_fxs",
+                    name="Téléphone FXS",
+                    port_type="phone",
+                    link_up=True,
+                )
+            )
+
+        # USB ports (USB-A / USB-B / USB-C)
+        usb_disks = [d for d in disks if d.disk_type == "usb"]
+        board_l = str(sys_info.get("board_name") or "").lower()
+        model_l = device.model_name.lower()
+        if "fbxgw9" in board_l or "ultra" in model_l:
+            usb_specs = [("usb_c", "USB-C", "usb-c")]
+        elif "fbxgw8" in board_l or "pop" in model_l:
+            usb_specs = [("usb_c", "USB-C (Alim)", "usb-c"), ("usb_a", "USB-A", "usb-a")]
+        elif "fbxgw7" in board_l or "delta" in model_l:
+            usb_specs = [("usb_c_1", "USB-C 1", "usb-c"), ("usb_c_2", "USB-C 2", "usb-c"), ("usb_a", "USB-A", "usb-a")]
+        else:
+            usb_specs = [("usb_a", "USB-A", "usb-a"), ("usb_b", "USB-B", "usb-b"), ("usb_c", "USB-C", "usb-c")]
+        for idx, (u_id, u_name, u_type) in enumerate(usb_specs):
+            attached = usb_disks[idx] if idx < len(usb_disks) else None
+            physical_ports.append(
+                PhysicalPort(
+                    id=u_id,
+                    name=attached.name if attached else u_name,
+                    port_type=u_type,
+                    link_up=attached is not None,
+                    speed_mbps=5000 if attached else None,
+                )
             )
 
         return BoxSnapshot(

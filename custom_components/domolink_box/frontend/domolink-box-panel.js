@@ -645,7 +645,17 @@ function _renderPortSvg(portType, ledColor, isUp) {
       <rect x="9" y="13" width="22" height="10" rx="1.5" fill="none" stroke="${stroke}" stroke-width="1.2" opacity="0.75"/>
       <line x1="12" y1="18" x2="28" y2="18" stroke="${ledColor}" stroke-width="2"/>
     `;
-  } else if (p === "usb") {
+  } else if (p === "usb-c" || p === "usb_c") {
+    inner = `
+      <rect x="6" y="12" width="28" height="12" rx="6" fill="none" stroke="${stroke}" stroke-width="1.8"/>
+      <rect x="11" y="16" width="18" height="4" rx="2" fill="${ledColor}" opacity="0.85"/>
+    `;
+  } else if (p === "usb-b" || p === "usb_b") {
+    inner = `
+      <polygon points="12,8 28,8 31,12 31,26 9,26 9,12" fill="none" stroke="${stroke}" stroke-width="1.8"/>
+      <rect x="15" y="14" width="10" height="7" rx="1.5" fill="${ledColor}" opacity="0.85"/>
+    `;
+  } else if (p === "usb" || p === "usb-a" || p === "usb_a") {
     inner = `
       <rect x="6" y="10" width="28" height="16" rx="2.5" fill="none" stroke="${stroke}" stroke-width="1.8"/>
       <rect x="10" y="15" width="20" height="5" rx="1" fill="${ledColor}" opacity="0.8"/>
