@@ -137,6 +137,16 @@ class WanStatus:
 
 
 @dataclass(slots=True)
+class WifiRadioInfo:
+    """Per-radio Wi-Fi channel and bandwidth metadata."""
+
+    band: str
+    channel: int | None = None
+    width_mhz: int | None = None
+    standard: str | None = None
+
+
+@dataclass(slots=True)
 class WifiStatus:
     """Primary & guest Wi-Fi state."""
 
@@ -146,6 +156,7 @@ class WifiStatus:
     guest_enabled: bool = False
     guest_ssid: str | None = None
     guest_key: str | None = None
+    radios: list[WifiRadioInfo] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -168,6 +179,12 @@ class LanHost:
     blocked: bool = False
     custom_tag: str | None = None
     is_new_unknown: bool = False
+    rx_rate_kbps: float | None = None
+    tx_rate_kbps: float | None = None
+    rx_bytes_24h: int | None = None
+    tx_bytes_24h: int | None = None
+    last_seen_iso: str | None = None
+    presence_24h: list[int] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -197,6 +214,8 @@ class WifiRepeater:
     firmware_version: str | None = None
     uptime_seconds: int | None = None
     can_reboot: bool = False
+    wifi_channel: int | None = None
+    wifi_width_mhz: int | None = None
 
 
 @dataclass(slots=True)
@@ -379,6 +398,64 @@ class SmsMessage:
 
 
 @dataclass(slots=True)
+class PhysicalPort:
+    """Normalized physical Ethernet/SFP/DSL port state on the router."""
+
+    id: str
+    name: str
+    port_type: str = "rj45"
+    link_up: bool = False
+    speed_mbps: int | None = None
+    duplex: str | None = None
+    rx_bytes: int | None = None
+    tx_bytes: int | None = None
+
+
+@dataclass(slots=True)
+class WanUptimeBucket:
+    """Hourly WAN availability sample bucket."""
+
+    hour_iso: str
+    ok_samples: int = 0
+    total_samples: int = 0
+
+
+@dataclass(slots=True)
+class WanEvent:
+    """Recorded WAN connectivity or router lifecycle event."""
+
+    ts_iso: str
+    event_type: str
+    detail: str = ""
+    duration_s: int | None = None
+
+
+@dataclass(slots=True)
+class WanUptimeSummary:
+    """Aggregated WAN uptime metrics and recent outage/change events."""
+
+    pct_24h: float | None = None
+    pct_7d: float | None = None
+    pct_30d: float | None = None
+    buckets_48h: list[dict[str, Any]] = field(default_factory=list)
+    recent_events: list[WanEvent] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class FamilyProfile:
+    """Parental/family device group profile with optional block & schedule."""
+
+    id: str
+    name: str
+    icon: str = "👨‍👩‍👧‍👦"
+    macs: list[str] = field(default_factory=list)
+    blocked: bool = False
+    schedule_enabled: bool = False
+    off_time: str = "22:00"
+    on_time: str = "07:00"
+
+
+@dataclass(slots=True)
 class BoxSnapshot:
     """Complete normalized snapshot of one ISP router."""
 
@@ -400,6 +477,8 @@ class BoxSnapshot:
     audit_issues: list[NetworkAuditIssue] = field(default_factory=list)
     history: list[BandwidthSample] = field(default_factory=list)
     last_speedtest: SpeedTestResult | None = None
+    physical_ports: list[PhysicalPort] = field(default_factory=list)
+    wan_uptime: WanUptimeSummary | None = None
     last_update_utc: str = field(default_factory=utc_now_iso)
 
     @property

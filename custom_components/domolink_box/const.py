@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "3.0.6"
+VERSION = "4.0.0"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -125,6 +125,9 @@ CONF_WIFI_SCHEDULE_OFF_TIME = "wifi_schedule_off_time"
 CONF_WIFI_SCHEDULE_ON_TIME = "wifi_schedule_on_time"
 CONF_SHOW_SIDEBAR_PANEL = "show_sidebar_panel"
 CONF_ENABLE_WAN_ACCESS_SWITCHES = "enable_wan_access_switches"
+CONF_SPEEDTEST_SCHEDULE_ENABLED = "speedtest_schedule_enabled"
+CONF_SPEEDTEST_SCHEDULE_TIME = "speedtest_schedule_time"
+CONF_SPEEDTEST_ALERT_MIN_DL_MBPS = "speedtest_alert_min_dl_mbps"
 
 DEFAULT_SCAN_INTERVAL = 30
 MIN_SCAN_INTERVAL = 15
@@ -137,6 +140,9 @@ DEFAULT_WIFI_SCHEDULE_ENABLED = False
 DEFAULT_WIFI_SCHEDULE_TARGET = "guest"
 DEFAULT_WIFI_SCHEDULE_OFF_TIME = "23:00"
 DEFAULT_WIFI_SCHEDULE_ON_TIME = "07:00"
+DEFAULT_SPEEDTEST_SCHEDULE_ENABLED = False
+DEFAULT_SPEEDTEST_SCHEDULE_TIME = "04:00"
+DEFAULT_SPEEDTEST_ALERT_MIN_DL_MBPS = 0.0
 
 # Freebox App Identity
 FREEBOX_APP_ID = "fr.domolink.box"
@@ -153,6 +159,8 @@ SERVICE_WAKE_ON_LAN = "wake_on_lan"
 SERVICE_SET_HOST_BLOCK = "set_host_block"
 SERVICE_RUN_SPEEDTEST = "run_speedtest"
 SERVICE_SEND_SMS = "send_sms"
+SERVICE_ACK_DEVICE = "ack_device"
+SERVICE_SET_FAMILY_PROFILE_BLOCK = "set_family_profile_block"
 
 # WebSocket Commands
 WS_GET_SNAPSHOT = f"{DOMAIN}/get_snapshot"
@@ -177,8 +185,15 @@ WS_DELETE_STATIC_LEASE = f"{DOMAIN}/delete_static_lease"
 WS_SET_MOBILE_DATA = f"{DOMAIN}/set_mobile_data"
 WS_SEND_SMS = f"{DOMAIN}/send_sms"
 WS_DELETE_SMS = f"{DOMAIN}/delete_sms"
+WS_RUN_NETWORK_DIAG = f"{DOMAIN}/run_network_diag"
+WS_SAVE_FAMILY_PROFILE = f"{DOMAIN}/save_family_profile"
+WS_DELETE_FAMILY_PROFILE = f"{DOMAIN}/delete_family_profile"
+WS_SET_FAMILY_PROFILE_BLOCK = f"{DOMAIN}/set_family_profile_block"
 
 EVENT_NEW_DEVICE = f"{DOMAIN}_new_device"
+EVENT_WAN_FAILOVER = f"{DOMAIN}_wan_failover"
+EVENT_SIM_QUOTA_WARNING = f"{DOMAIN}_sim_quota_warning"
+EVENT_SPEEDTEST_DEGRADED = f"{DOMAIN}_speedtest_degraded"
 
 # Diagnostics Redaction Keys
 TO_REDACT: set[str] = {

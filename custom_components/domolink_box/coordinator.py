@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from datetime import datetime, timedelta
 import logging
 import time
@@ -23,6 +23,9 @@ from .const import (
     CONF_SCAN_INTERVAL,
     CONF_SERIAL,
     CONF_SHOW_SIDEBAR_PANEL,
+    CONF_SPEEDTEST_ALERT_MIN_DL_MBPS,
+    CONF_SPEEDTEST_SCHEDULE_ENABLED,
+    CONF_SPEEDTEST_SCHEDULE_TIME,
     CONF_TRACKED_MACS,
     CONF_WIFI_SCHEDULE_ENABLED,
     CONF_WIFI_SCHEDULE_OFF_TIME,
@@ -32,19 +35,34 @@ from .const import (
     DEFAULT_ENABLE_TRACKERS,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_SHOW_SIDEBAR_PANEL,
+    DEFAULT_SPEEDTEST_ALERT_MIN_DL_MBPS,
+    DEFAULT_SPEEDTEST_SCHEDULE_ENABLED,
+    DEFAULT_SPEEDTEST_SCHEDULE_TIME,
     DEFAULT_WIFI_SCHEDULE_ENABLED,
     DEFAULT_WIFI_SCHEDULE_OFF_TIME,
     DEFAULT_WIFI_SCHEDULE_ON_TIME,
     DEFAULT_WIFI_SCHEDULE_TARGET,
     DOMAIN,
     EVENT_NEW_DEVICE,
+    EVENT_SIM_QUOTA_WARNING,
+    EVENT_SPEEDTEST_DEGRADED,
+    EVENT_WAN_FAILOVER,
     MAX_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
     SUPPORTED_OPERATORS,
 )
 from .drivers import BaseBoxDriver, BoxAuthError, BoxDriverError
 from .local_store import DomoLinkBoxLocalStore
-from .models import BandwidthSample, BoxSnapshot, SpeedTestResult, SpeedTestServer, TvPlayer, WifiRepeater
+from .models import (
+    BandwidthSample,
+    BoxSnapshot,
+    SpeedTestResult,
+    SpeedTestServer,
+    TvPlayer,
+    WanEvent,
+    WanUptimeSummary,
+    WifiRepeater,
+)
 from .network_audit import compute_network_audit
 from .network_tools import (
     async_fetch_ookla_servers,
@@ -84,6 +102,14 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         self.speedtest_servers: list[SpeedTestServer] = []
         self._speedtest_servers_fetched_at: float = 0.0
         self._last_schedule_quiet: bool | None = None
+        self._last_profile_quiet: dict[str, bool] = {}
+        self._store_hydrated: bool = False
+        self._last_scheduled_speedtest_date: str | None = None
+        self._prev_wan_connected: bool | None = None
+        self._outage_started_at: float | None = None
+        self._prev_wan_ipv4: str | None = None
+        self._prev_uptime_seconds: int | None = None
+        self._sim_quota_warned: bool = False
         interval = self._compute_interval(entry)
         super().__init__(
             hass,
@@ -284,8 +310,36 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                 )
                 self._last_speedtest = res
                 self.speedtest_history.append(res)
-                if len(self.speedtest_history) > 15:
-                    self.speedtest_history = self.speedtest_history[-15:]
+                if len(self.speedtest_history) > 120:
+                    self.speedtest_history = self.speedtest_history[-120:]
+                await self.store.async_append_speedtest(asdict(res))
+                min_dl = float(
+                    (self.entry.options or {}).get(
+                        CONF_SPEEDTEST_ALERT_MIN_DL_MBPS,
+                        DEFAULT_SPEEDTEST_ALERT_MIN_DL_MBPS,
+                    )
+                    or 0.0
+                )
+                if (
+                    min_dl > 0.0
+                    and res.download_mbps is not None
+                    and res.download_mbps < min_dl
+                ):
+                    bus = getattr(self.hass, "bus", None)
+                    if bus is not None:
+                        bus.async_fire(
+                            EVENT_SPEEDTEST_DEGRADED,
+                            {
+                                "entry_id": self.entry.entry_id,
+                                "operator": self.operator,
+                                "download_mbps": res.download_mbps,
+                                "min_dl_mbps": min_dl,
+                                "upload_mbps": res.upload_mbps,
+                                "latency_ms": res.latency_ms,
+                                "server_name": res.server_name,
+                                "ts_iso": res.ts_iso,
+                            },
+                        )
                 if self.data is not None:
                     self.data.last_speedtest = res
                     self.async_set_updated_data(self.data)
@@ -322,32 +376,100 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             "speedtest_progress": dict(self.speedtest_progress),
             "speedtest_history": [asdict(r) for r in self.speedtest_history],
             "speedtest_servers": [asdict(s) for s in self.speedtest_servers],
+            "family_profiles": self.store.get_family_profiles(),
         }
 
-    async def _evaluate_wifi_schedule(self, snap: BoxSnapshot) -> None:
-        """Apply Wi-Fi Night/Eco schedule transitions without repeated API calls."""
+    async def _hydrate_from_store(self) -> None:
+        """Load persisted speedtest history from local store once."""
+        await self.store.async_load()
+        if self._store_hydrated:
+            return
+        self._store_hydrated = True
+        valid_fields = {f.name for f in fields(SpeedTestResult)}
+        loaded_history: list[SpeedTestResult] = []
+        for item in self.store.get_speedtest_history():
+            filtered = {k: v for k, v in item.items() if k in valid_fields}
+            if "ts_iso" in filtered:
+                try:
+                    loaded_history.append(SpeedTestResult(**filtered))
+                except TypeError:
+                    continue
+        if loaded_history:
+            self.speedtest_history = loaded_history[-120:]
+            if self._last_speedtest is None:
+                self._last_speedtest = self.speedtest_history[-1]
+
+    async def _evaluate_speedtest_schedule(self) -> None:
+        """Trigger daily scheduled speedtest if configured and due."""
         opts = self.entry.options or {}
+        if not bool(
+            opts.get(CONF_SPEEDTEST_SCHEDULE_ENABLED, DEFAULT_SPEEDTEST_SCHEDULE_ENABLED)
+        ):
+            return
+        sched_time = str(
+            opts.get(CONF_SPEEDTEST_SCHEDULE_TIME, DEFAULT_SPEEDTEST_SCHEDULE_TIME)
+        ).strip()
+        try:
+            hh_s, mm_s = sched_time.split(":", 1)
+            sched_min = int(hh_s) * 60 + int(mm_s)
+        except (ValueError, AttributeError):
+            return
+        now = datetime.now()
+        today_str = now.strftime("%Y-%m-%d")
+        now_min = now.hour * 60 + now.minute
+        if (
+            self._last_scheduled_speedtest_date != today_str
+            and 0 <= (now_min - sched_min) < 10
+            and not self._speedtest_lock.locked()
+        ):
+            self._last_scheduled_speedtest_date = today_str
+            if hasattr(self.hass, "async_create_task"):
+                self.hass.async_create_task(self.async_run_speedtest())
+
+    async def _evaluate_wifi_schedule(self, snap: BoxSnapshot) -> None:
+        """Apply Wi-Fi Night/Eco and family profile schedule transitions."""
+        opts = self.entry.options or {}
+        now_hhmm = datetime.now().strftime("%H:%M")
+
         if not bool(opts.get(CONF_WIFI_SCHEDULE_ENABLED, DEFAULT_WIFI_SCHEDULE_ENABLED)):
             self._last_schedule_quiet = None
-            return
-        target = str(opts.get(CONF_WIFI_SCHEDULE_TARGET, DEFAULT_WIFI_SCHEDULE_TARGET))
-        off_t = str(opts.get(CONF_WIFI_SCHEDULE_OFF_TIME, DEFAULT_WIFI_SCHEDULE_OFF_TIME))
-        on_t = str(opts.get(CONF_WIFI_SCHEDULE_ON_TIME, DEFAULT_WIFI_SCHEDULE_ON_TIME))
-        now_hhmm = datetime.now().strftime("%H:%M")
-        in_quiet = is_in_quiet_window(now_hhmm, off_t, on_t)
-        if self._last_schedule_quiet is None:
-            self._last_schedule_quiet = in_quiet
-            return
-        if in_quiet != self._last_schedule_quiet:
-            self._last_schedule_quiet = in_quiet
-            guest = target != "primary"
-            try:
-                await self.driver.async_set_wifi(enabled=not in_quiet, guest=guest)
-            except Exception as err:
-                _LOGGER.debug("Wi-Fi scheduler transition failed: %s", err)
+        else:
+            target = str(opts.get(CONF_WIFI_SCHEDULE_TARGET, DEFAULT_WIFI_SCHEDULE_TARGET))
+            off_t = str(opts.get(CONF_WIFI_SCHEDULE_OFF_TIME, DEFAULT_WIFI_SCHEDULE_OFF_TIME))
+            on_t = str(opts.get(CONF_WIFI_SCHEDULE_ON_TIME, DEFAULT_WIFI_SCHEDULE_ON_TIME))
+            in_quiet = is_in_quiet_window(now_hhmm, off_t, on_t)
+            if self._last_schedule_quiet is None:
+                self._last_schedule_quiet = in_quiet
+            elif in_quiet != self._last_schedule_quiet:
+                self._last_schedule_quiet = in_quiet
+                guest = target != "primary"
+                try:
+                    await self.driver.async_set_wifi(enabled=not in_quiet, guest=guest)
+                except Exception as err:
+                    _LOGGER.debug("Wi-Fi scheduler transition failed: %s", err)
+
+        for prof in self.store.get_family_profiles():
+            pid = str(prof.get("id") or "")
+            if not pid or not prof.get("schedule_enabled"):
+                self._last_profile_quiet.pop(pid, None)
+                continue
+            in_quiet = is_in_quiet_window(
+                now_hhmm,
+                str(prof.get("off_time") or "22:00"),
+                str(prof.get("on_time") or "07:00"),
+            )
+            if pid not in self._last_profile_quiet:
+                self._last_profile_quiet[pid] = in_quiet
+            elif in_quiet != self._last_profile_quiet[pid]:
+                self._last_profile_quiet[pid] = in_quiet
+                try:
+                    await self.async_set_family_profile_block(pid, in_quiet)
+                except Exception as err:
+                    _LOGGER.debug("Family profile schedule transition failed: %s", err)
 
     async def _async_update_data(self) -> BoxSnapshot:
         """Fetch latest router state from local driver."""
+        await self._hydrate_from_store()
         try:
             snap = await self.driver.async_fetch_snapshot()
         except BoxAuthError as err:
@@ -377,6 +499,128 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             if snap.wan.dns_ok is None:
                 snap.wan.dns_ok = False
 
+        bus = getattr(self.hass, "bus", None)
+
+        # Record WAN uptime sample and detect transitions
+        await self.store.async_record_wan_sample(bool(snap.wan.connected))
+        if self._prev_wan_connected is not None:
+            if self._prev_wan_connected and not snap.wan.connected:
+                self._outage_started_at = time.monotonic()
+                await self.store.async_append_wan_event(
+                    {
+                        "ts_iso": snap.last_update_utc,
+                        "event_type": "outage_start",
+                        "detail": f"WAN disconnected ({snap.wan.link_type})",
+                        "duration_s": None,
+                    }
+                )
+                if bus is not None:
+                    bus.async_fire(
+                        EVENT_WAN_FAILOVER,
+                        {
+                            "entry_id": self.entry.entry_id,
+                            "operator": self.operator,
+                            "event_type": "outage_start",
+                            "connected": False,
+                        },
+                    )
+            elif not self._prev_wan_connected and snap.wan.connected:
+                dur = (
+                    int(time.monotonic() - self._outage_started_at)
+                    if self._outage_started_at is not None
+                    else None
+                )
+                self._outage_started_at = None
+                await self.store.async_append_wan_event(
+                    {
+                        "ts_iso": snap.last_update_utc,
+                        "event_type": "outage_end",
+                        "detail": f"WAN restored ({snap.wan.link_type})",
+                        "duration_s": dur,
+                    }
+                )
+                if bus is not None:
+                    bus.async_fire(
+                        EVENT_WAN_FAILOVER,
+                        {
+                            "entry_id": self.entry.entry_id,
+                            "operator": self.operator,
+                            "event_type": "outage_end",
+                            "connected": True,
+                            "duration_s": dur,
+                        },
+                    )
+
+        if (
+            self._prev_wan_ipv4
+            and snap.wan.ipv4_address
+            and snap.wan.ipv4_address != self._prev_wan_ipv4
+        ):
+            await self.store.async_append_wan_event(
+                {
+                    "ts_iso": snap.last_update_utc,
+                    "event_type": "ip_change",
+                    "detail": "WAN IPv4 address changed",
+                    "duration_s": None,
+                }
+            )
+
+        if (
+            self._prev_uptime_seconds is not None
+            and snap.device.uptime_seconds > 0
+            and snap.device.uptime_seconds < self._prev_uptime_seconds
+        ):
+            await self.store.async_append_wan_event(
+                {
+                    "ts_iso": snap.last_update_utc,
+                    "event_type": "reboot",
+                    "detail": snap.device.last_reboot_reason or "Router reboot detected",
+                    "duration_s": None,
+                }
+            )
+
+        self._prev_wan_connected = bool(snap.wan.connected)
+        if snap.wan.ipv4_address:
+            self._prev_wan_ipv4 = snap.wan.ipv4_address
+        if snap.device.uptime_seconds > 0:
+            self._prev_uptime_seconds = snap.device.uptime_seconds
+
+        uptime_summary = self.store.get_wan_uptime_summary()
+        snap.wan_uptime = WanUptimeSummary(
+            pct_24h=uptime_summary["pct_24h"],
+            pct_7d=uptime_summary["pct_7d"],
+            pct_30d=uptime_summary["pct_30d"],
+            buckets_48h=uptime_summary["buckets_48h"],
+            recent_events=[WanEvent(**e) for e in uptime_summary["recent_events"]],
+        )
+
+        # Emit SIM quota warning if >= 90% of monthly limit
+        if (
+            snap.cellular is not None
+            and snap.cellular.data_limit_month_bytes
+            and snap.cellular.data_used_month_bytes is not None
+            and snap.cellular.data_limit_month_bytes > 0
+        ):
+            pct_used = (
+                snap.cellular.data_used_month_bytes
+                / snap.cellular.data_limit_month_bytes
+            ) * 100.0
+            if pct_used >= 90.0 and not self._sim_quota_warned:
+                self._sim_quota_warned = True
+                if bus is not None:
+                    bus.async_fire(
+                        EVENT_SIM_QUOTA_WARNING,
+                        {
+                            "entry_id": self.entry.entry_id,
+                            "operator": self.operator,
+                            "pct_used": round(pct_used, 1),
+                            "data_used_bytes": snap.cellular.data_used_month_bytes,
+                            "data_limit_bytes": snap.cellular.data_limit_month_bytes,
+                        },
+                    )
+            elif pct_used < 85.0:
+                self._sim_quota_warned = False
+
         self._history.append(
             BandwidthSample(
                 ts_iso=snap.last_update_utc,
@@ -391,8 +635,9 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         snap.last_speedtest = self._last_speedtest
 
         newly_detected = await self.store.async_process_hosts([h.mac for h in snap.hosts if h.mac])
+        active_macs = [h.mac for h in snap.hosts if h.active and h.mac]
+        await self.store.async_update_presence(active_macs)
         host_by_mac = {h.mac: h for h in snap.hosts if h.mac}
-        bus = getattr(self.hass, "bus", None)
         for new_mac in newly_detected:
             h_obj = host_by_mac.get(new_mac)
             if bus is not None and h_obj is not None:
@@ -416,6 +661,10 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                     h.hostname = alias["name"]
                 if alias.get("tag"):
                     h.custom_tag = alias["tag"]
+            pres = self.store.get_host_presence(h.mac)
+            if pres is not None:
+                h.last_seen_iso = pres.get("last_seen_iso")
+                h.presence_24h = list(pres.get("presence_24h") or [])
 
         # Propagate host aliases to Wi-Fi repeaters, TV players, and parent_node_name
         host_by_norm_id = {
@@ -451,6 +700,7 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
 
         snap.audit_score, snap.audit_issues = compute_network_audit(snap)
         await self._evaluate_wifi_schedule(snap)
+        await self._evaluate_speedtest_schedule()
         return snap
 
     async def async_ack_device(self, mac: str) -> None:
@@ -486,3 +736,35 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         """Delete an SMS from router memory and refresh state."""
         await self.driver.async_delete_sms(sms_id)
         await self.async_request_refresh()
+
+    async def async_save_family_profile(self, profile: dict[str, Any]) -> dict[str, Any]:
+        """Save or update a family/parental control profile."""
+        saved = await self.store.async_save_family_profile(profile)
+        if self.data is not None:
+            self.async_set_updated_data(self.data)
+        return saved
+
+    async def async_delete_family_profile(self, profile_id: str) -> bool:
+        """Delete a family/parental control profile."""
+        deleted = await self.store.async_delete_family_profile(profile_id)
+        if deleted and self.data is not None:
+            self.async_set_updated_data(self.data)
+        return deleted
+
+    async def async_set_family_profile_block(
+        self, profile_id: str, blocked: bool
+    ) -> dict[str, Any] | None:
+        """Apply WAN block/unblock across all MACs in a family profile."""
+        profiles = self.store.get_family_profiles()
+        target = next((p for p in profiles if p.get("id") == profile_id), None)
+        if target is None:
+            return None
+        for mac in target.get("macs") or []:
+            try:
+                await self.driver.async_set_host_blocked(str(mac), bool(blocked))
+            except BoxDriverError as err:
+                _LOGGER.debug("Failed to set block=%s for %s in profile %s: %s", blocked, mac, profile_id, err)
+        target["blocked"] = bool(blocked)
+        saved = await self.store.async_save_family_profile(target)
+        await self.async_request_refresh()
+        return saved

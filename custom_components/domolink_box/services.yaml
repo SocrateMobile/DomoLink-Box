@@ -151,3 +151,45 @@ send_sms:
       required: false
       selector:
         text:
+
+ack_device:
+  name: Acquitter un nouvel appareil LAN
+  description: Marque un appareil (adresse MAC ou ALL) comme connu et acquitté.
+  fields:
+    mac:
+      name: Adresse MAC
+      description: Adresse MAC à acquitter ou "ALL" pour tous les acquitter.
+      required: true
+      default: "ALL"
+      selector:
+        text:
+    entry_id:
+      name: Entrée de configuration
+      description: Identifiant optionnel de la box cible.
+      required: false
+      selector:
+        text:
+
+set_family_profile_block:
+  name: Bloquer / Autoriser un profil familial
+  description: Coupe ou rétablit l'accès Internet de tous les appareils d'un profil familial.
+  fields:
+    profile_id:
+      name: Identifiant du profil
+      description: Identifiant du profil familial cible.
+      required: true
+      selector:
+        text:
+    blocked:
+      name: Bloqué
+      description: Bloquer (true) ou autoriser (false) l'accès Internet du profil.
+      required: true
+      default: true
+      selector:
+        boolean:
+    entry_id:
+      name: Entrée de configuration
+      description: Identifiant optionnel de la box cible.
+      required: false
+      selector:
+        text:

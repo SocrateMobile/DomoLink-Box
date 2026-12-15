@@ -637,8 +637,16 @@ def test_repeater_and_player_inherit_host_alias() -> None:
         async def async_fetch_snapshot(self) -> BoxSnapshot:
             return snap
 
-    class _FakeStore:
+    from custom_components.domolink_box.local_store import DomoLinkBoxLocalStore
+
+    class _FakeStore(DomoLinkBoxLocalStore):
+        def __init__(self) -> None:
+            super().__init__(None, "e1")
+
         async def async_load(self) -> None:
+            return None
+
+        async def async_save(self) -> None:
             return None
 
         async def async_process_hosts(self, macs: list[str]) -> list[str]:
@@ -659,7 +667,7 @@ def test_repeater_and_player_inherit_host_alias() -> None:
     hass = types.SimpleNamespace(bus=None, data={}, config_entries=types.SimpleNamespace())
     entry = types.SimpleNamespace(entry_id="e1", data={"operator": "freebox", "host": "192.168.1.254"}, options={})
     coord = DomoLinkBoxCoordinator(hass, entry, _FakeDriver())  # type: ignore[arg-type]
-    coord.store = _FakeStore()  # type: ignore[assignment]
+    coord.store = _FakeStore()
 
     async def _run() -> None:
         res = await coord._async_update_data()

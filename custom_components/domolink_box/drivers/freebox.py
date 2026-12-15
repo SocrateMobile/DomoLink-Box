@@ -24,6 +24,7 @@ from ..models import (
     CallEntry,
     LanHost,
     LineDiagnostics,
+    PhysicalPort,
     PlayerPowerState,
     PortForwardRule,
     RemoteCommand,
@@ -32,6 +33,7 @@ from ..models import (
     StorageDisk,
     TvPlayer,
     WanStatus,
+    WifiRadioInfo,
     WifiRepeater,
     WifiStatus,
 )
@@ -390,6 +392,7 @@ class FreeboxDriver(BaseBoxDriver):
             ddns_ovh,
             ddns_noip,
             ddns_dyndns,
+            switch_raw,
         ) = await asyncio.gather(
             self._raw_request("GET", "connection/"),
             self._raw_request("GET", "system/"),
@@ -412,6 +415,7 @@ class FreeboxDriver(BaseBoxDriver):
             self._optional_get("ddns/ovh/"),
             self._optional_get("ddns/noip/"),
             self._optional_get("ddns/dyndns/"),
+            self._optional_get("switch/status/"),
         )
 
         conn = conn_resp.get("result") or {}
@@ -525,6 +529,20 @@ class FreeboxDriver(BaseBoxDriver):
                     guest_key = str(ck["params"]["key"])
                     break
 
+        wifi_radios: list[WifiRadioInfo] = []
+        if isinstance(wifi_aps, list):
+            for ap_item in wifi_aps:
+                if not isinstance(ap_item, dict):
+                    continue
+                cfg = ap_item.get("config") if isinstance(ap_item.get("config"), dict) else {}
+                st = ap_item.get("status") if isinstance(ap_item.get("status"), dict) else {}
+                raw_b = str(cfg.get("band") or "").lower()
+                b_lbl = "2.4 GHz" if "2d4" in raw_b or "2.4" in raw_b else ("6 GHz" if "6" in raw_b else ("5 GHz" if "5" in raw_b else (raw_b or "Wi-Fi")))
+                ch = safe_int(st.get("primary_channel") or cfg.get("primary_channel") or cfg.get("channel"), 0) or None
+                w_mhz = safe_int(cfg.get("channel_width"), 0) or None
+                if ch is not None or w_mhz is not None:
+                    wifi_radios.append(WifiRadioInfo(band=b_lbl, channel=ch, width_mhz=w_mhz))
+
         wifi = WifiStatus(
             enabled=wifi_enabled,
             bands_active=bands,
@@ -532,6 +550,7 @@ class FreeboxDriver(BaseBoxDriver):
             guest_enabled=guest_enabled,
             guest_ssid=guest_ssid,
             guest_key=guest_key,
+            radios=wifi_radios,
         )
 
         # LAN Hosts
@@ -596,6 +615,8 @@ class FreeboxDriver(BaseBoxDriver):
                     parent_id = "gateway"
                     parent_name = device.model_name
 
+                rx_bps = safe_float(ap.get("rx_rate") or wifi_info.get("rx_rate") or eth_info.get("rx_rate"), 0.0)
+                tx_bps = safe_float(ap.get("tx_rate") or wifi_info.get("tx_rate") or eth_info.get("tx_rate"), 0.0)
                 hosts.append(
                     LanHost(
                         mac=mac,
@@ -611,6 +632,8 @@ class FreeboxDriver(BaseBoxDriver):
                         port_type=port_type,
                         parent_node_id=parent_id,
                         parent_node_name=parent_name,
+                        rx_rate_kbps=round((rx_bps * 8.0) / 1000.0, 1) if rx_bps > 0 else None,
+                        tx_rate_kbps=round((tx_bps * 8.0) / 1000.0, 1) if tx_bps > 0 else None,
                     )
                 )
 
@@ -969,6 +992,38 @@ class FreeboxDriver(BaseBoxDriver):
             supports_clear_calls=isinstance(call_logs, list),
         )
 
+        physical_ports: list[PhysicalPort] = []
+        if isinstance(switch_raw, list):
+            for sp in switch_raw:
+                if not isinstance(sp, dict):
+                    continue
+                sp_id = str(sp.get("id") or "")
+                sp_name = str(sp.get("name") or f"Port {sp_id}").strip()
+                sp_speed = safe_int(sp.get("speed"), 0) or None
+                sp_up = str(sp.get("link") or "").lower() == "up"
+                p_type = "sfp+" if (sp_speed and sp_speed >= 10000) or "sfp" in sp_name.lower() else "rj45"
+                physical_ports.append(
+                    PhysicalPort(
+                        id=sp_id or sp_name,
+                        name=sp_name,
+                        port_type=p_type,
+                        link_up=sp_up,
+                        speed_mbps=sp_speed,
+                        duplex=str(sp.get("duplex") or "") or None,
+                    )
+                )
+        if line_diag.sfp_present:
+            physical_ports.insert(
+                0,
+                PhysicalPort(
+                    id="ftth_sfp",
+                    name=line_diag.sfp_model or "SFP+ Fibre",
+                    port_type="sfp+",
+                    link_up=wan.connected,
+                    speed_mbps=safe_int(bw_down / 1_000_000, 0) or None,
+                ),
+            )
+
         return BoxSnapshot(
             device=device,
             capabilities=capabilities,
@@ -982,6 +1037,7 @@ class FreeboxDriver(BaseBoxDriver):
             nat_rules=nat_rules,
             dhcp_leases=dhcp_leases,
             disks=disks,
+            physical_ports=physical_ports,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
