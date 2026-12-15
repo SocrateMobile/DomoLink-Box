@@ -1,9 +1,34 @@
-"""Persistent per-entry store for known LAN MACs, unacknowledged alerts, and aliases."""
+"""Persistent per-entry store for known LAN MACs, alerts, aliases, uptime, and profiles."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any
+import uuid
 
 from .const import DOMAIN
+
+MAX_WAN_BUCKETS = 720
+MAX_WAN_EVENTS = 100
+MAX_SPEEDTEST_HISTORY = 120
+MAX_HOST_PRESENCE = 250
+PRESENCE_HOURS = 24
+
+
+def _current_hour_iso() -> str:
+    """Return current UTC timestamp truncated to the hour in ISO-8601 format."""
+    return datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).isoformat()
+
+
+def _parse_iso(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
 
 
 class DomoLinkBoxLocalStore:
@@ -19,6 +44,11 @@ class DomoLinkBoxLocalStore:
             "known_macs": [],
             "unacknowledged_macs": [],
             "aliases": {},
+            "wan_buckets": [],
+            "wan_events": [],
+            "speedtest_history": [],
+            "host_presence": {},
+            "family_profiles": {},
         }
         try:
             from homeassistant.helpers.storage import Store
@@ -46,6 +76,35 @@ class DomoLinkBoxLocalStore:
                 self.data["aliases"] = {
                     str(k).upper(): dict(v)
                     for k, v in aliases.items()
+                    if isinstance(v, dict)
+                }
+            wan_buckets = loaded.get("wan_buckets")
+            if isinstance(wan_buckets, list):
+                self.data["wan_buckets"] = [
+                    dict(b) for b in wan_buckets if isinstance(b, dict)
+                ][-MAX_WAN_BUCKETS:]
+            wan_events = loaded.get("wan_events")
+            if isinstance(wan_events, list):
+                self.data["wan_events"] = [
+                    dict(e) for e in wan_events if isinstance(e, dict)
+                ][-MAX_WAN_EVENTS:]
+            st_history = loaded.get("speedtest_history")
+            if isinstance(st_history, list):
+                self.data["speedtest_history"] = [
+                    dict(r) for r in st_history if isinstance(r, dict)
+                ][-MAX_SPEEDTEST_HISTORY:]
+            presence = loaded.get("host_presence")
+            if isinstance(presence, dict):
+                self.data["host_presence"] = {
+                    str(k).upper(): dict(v)
+                    for k, v in presence.items()
+                    if isinstance(v, dict)
+                }
+            profiles = loaded.get("family_profiles")
+            if isinstance(profiles, dict):
+                self.data["family_profiles"] = {
+                    str(k): dict(v)
+                    for k, v in profiles.items()
                     if isinstance(v, dict)
                 }
 
@@ -118,3 +177,205 @@ class DomoLinkBoxLocalStore:
     def is_unacknowledged(self, mac: str) -> bool:
         """Return True if MAC is currently flagged as new/unacknowledged."""
         return mac.strip().upper() in self.data.get("unacknowledged_macs", [])
+
+    async def async_record_wan_sample(
+        self,
+        connected: bool,
+        hour_iso: str | None = None,
+        save_now: bool = False,
+    ) -> None:
+        """Record a WAN connectivity sample in the hourly bucket store (max 720 buckets)."""
+        await self.async_load()
+        target_hour = hour_iso or _current_hour_iso()
+        buckets: list[dict[str, Any]] = self.data.setdefault("wan_buckets", [])
+        new_bucket_created = False
+        matched: dict[str, Any] | None = None
+        if buckets and buckets[-1].get("hour_iso") == target_hour:
+            matched = buckets[-1]
+        else:
+            for b in buckets:
+                if b.get("hour_iso") == target_hour:
+                    matched = b
+                    break
+
+        if matched is not None:
+            matched["total_samples"] = int(matched.get("total_samples", 0)) + 1
+            if connected:
+                matched["ok_samples"] = int(matched.get("ok_samples", 0)) + 1
+        else:
+            buckets.append(
+                {
+                    "hour_iso": target_hour,
+                    "ok_samples": 1 if connected else 0,
+                    "total_samples": 1,
+                }
+            )
+            new_bucket_created = True
+            if len(buckets) > MAX_WAN_BUCKETS:
+                self.data["wan_buckets"] = buckets[-MAX_WAN_BUCKETS:]
+
+        if save_now or new_bucket_created:
+            await self.async_save()
+
+    async def async_append_wan_event(self, event: dict[str, Any]) -> None:
+        """Append a WAN lifecycle/outage event (capped at 100 entries)."""
+        await self.async_load()
+        events: list[dict[str, Any]] = self.data.setdefault("wan_events", [])
+        events.append(dict(event))
+        if len(events) > MAX_WAN_EVENTS:
+            self.data["wan_events"] = events[-MAX_WAN_EVENTS:]
+        await self.async_save()
+
+    def get_wan_uptime_summary(self) -> dict[str, Any]:
+        """Compute 24h / 7d / 30d WAN uptime percentages, last 48h buckets, and recent events."""
+        buckets: list[dict[str, Any]] = self.data.get("wan_buckets", [])
+        events: list[dict[str, Any]] = self.data.get("wan_events", [])
+        now = datetime.now(timezone.utc)
+
+        def _calc_pct(hours: int) -> float | None:
+            cutoff = now - timedelta(hours=hours)
+            ok_sum = 0
+            total_sum = 0
+            for b in buckets:
+                dt = _parse_iso(b.get("hour_iso"))
+                if dt is not None and dt < cutoff:
+                    continue
+                ok_sum += int(b.get("ok_samples", 0))
+                total_sum += int(b.get("total_samples", 0))
+            if total_sum <= 0:
+                return None
+            return round((ok_sum / total_sum) * 100.0, 2)
+
+        return {
+            "pct_24h": _calc_pct(24),
+            "pct_7d": _calc_pct(24 * 7),
+            "pct_30d": _calc_pct(24 * 30),
+            "buckets_48h": [dict(b) for b in buckets[-48:]],
+            "recent_events": [dict(e) for e in events[-20:]],
+        }
+
+    async def async_append_speedtest(self, result_dict: dict[str, Any]) -> None:
+        """Persist a speedtest result (capped at 120 entries)."""
+        await self.async_load()
+        history: list[dict[str, Any]] = self.data.setdefault("speedtest_history", [])
+        history.append(dict(result_dict))
+        if len(history) > MAX_SPEEDTEST_HISTORY:
+            self.data["speedtest_history"] = history[-MAX_SPEEDTEST_HISTORY:]
+        await self.async_save()
+
+    def get_speedtest_history(self) -> list[dict[str, Any]]:
+        """Return persisted speedtest history list."""
+        return [dict(r) for r in self.data.get("speedtest_history", [])]
+
+    async def async_update_presence(
+        self, active_macs: list[str], hour_iso: str | None = None
+    ) -> None:
+        """Update 24h hourly presence slots and last_seen_iso for active MACs (capped at 250)."""
+        await self.async_load()
+        target_hour = hour_iso or _current_hour_iso()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        presence: dict[str, dict[str, Any]] = self.data.setdefault("host_presence", {})
+        dirty = False
+
+        now_dt = _parse_iso(target_hour) or datetime.now(timezone.utc).replace(
+            minute=0, second=0, microsecond=0
+        )
+        cutoff = now_dt - timedelta(hours=PRESENCE_HOURS - 1)
+
+        for raw_mac in active_macs:
+            mac = str(raw_mac).strip().upper()
+            if not mac:
+                continue
+            entry = presence.get(mac)
+            if entry is None:
+                entry = {"last_seen_iso": now_iso, "slots": {}}
+                presence[mac] = entry
+                dirty = True
+            else:
+                entry["last_seen_iso"] = now_iso
+
+            slots = entry.setdefault("slots", {})
+            if not isinstance(slots, dict):
+                slots = {}
+                entry["slots"] = slots
+            if target_hour not in slots:
+                slots[target_hour] = 1
+                dirty = True
+
+            # Prune slots older than 24 hours
+            stale = [
+                k for k in slots
+                if (_parse_iso(k) is not None and _parse_iso(k) < cutoff)  # type: ignore[operator]
+            ]
+            if stale:
+                for k in stale:
+                    slots.pop(k, None)
+                dirty = True
+
+        if len(presence) > MAX_HOST_PRESENCE:
+            # Evict oldest-seen MACs beyond cap
+            ordered = sorted(
+                presence.items(),
+                key=lambda item: str(item[1].get("last_seen_iso") or ""),
+            )
+            for mac_to_drop, _ in ordered[: len(presence) - MAX_HOST_PRESENCE]:
+                presence.pop(mac_to_drop, None)
+            dirty = True
+
+        if dirty:
+            await self.async_save()
+
+    def get_host_presence(self, mac: str) -> dict[str, Any] | None:
+        """Return last_seen_iso and 24-slot hourly presence list for a MAC."""
+        entry = self.data.get("host_presence", {}).get(mac.strip().upper())
+        if not isinstance(entry, dict):
+            return None
+        slots = entry.get("slots")
+        if not isinstance(slots, dict):
+            slots = {}
+        now_hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        presence_24h: list[int] = []
+        for offset in range(PRESENCE_HOURS - 1, -1, -1):
+            h_iso = (now_hour - timedelta(hours=offset)).isoformat()
+            presence_24h.append(1 if slots.get(h_iso) else 0)
+        return {
+            "last_seen_iso": entry.get("last_seen_iso"),
+            "presence_24h": presence_24h,
+        }
+
+    async def async_save_family_profile(self, profile: dict[str, Any]) -> dict[str, Any]:
+        """Create or update a family/parental control profile."""
+        await self.async_load()
+        profiles: dict[str, dict[str, Any]] = self.data.setdefault("family_profiles", {})
+        profile_id = str(profile.get("id") or "").strip() or uuid.uuid4().hex[:8]
+        clean_macs = [
+            str(m).strip().upper()
+            for m in (profile.get("macs") or [])
+            if str(m).strip()
+        ]
+        normalized = {
+            "id": profile_id,
+            "name": str(profile.get("name") or "Profil").strip() or "Profil",
+            "icon": str(profile.get("icon") or "👨‍👩‍👧‍👦"),
+            "macs": list(dict.fromkeys(clean_macs)),
+            "blocked": bool(profile.get("blocked", False)),
+            "schedule_enabled": bool(profile.get("schedule_enabled", False)),
+            "off_time": str(profile.get("off_time") or "22:00"),
+            "on_time": str(profile.get("on_time") or "07:00"),
+        }
+        profiles[profile_id] = normalized
+        await self.async_save()
+        return dict(normalized)
+
+    async def async_delete_family_profile(self, profile_id: str) -> bool:
+        """Delete a family profile by ID."""
+        await self.async_load()
+        profiles: dict[str, dict[str, Any]] = self.data.setdefault("family_profiles", {})
+        existed = profiles.pop(str(profile_id).strip(), None) is not None
+        if existed:
+            await self.async_save()
+        return existed
+
+    def get_family_profiles(self) -> list[dict[str, Any]]:
+        """Return all persisted family profiles."""
+        return [dict(p) for p in self.data.get("family_profiles", {}).values()]

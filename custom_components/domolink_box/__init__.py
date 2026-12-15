@@ -22,11 +22,13 @@ from .const import (
     PANEL_TITLE,
     PANEL_URL_PATH,
     PLATFORMS,
+    SERVICE_ACK_DEVICE,
     SERVICE_REBOOT,
     SERVICE_REFRESH,
     SERVICE_RUN_SPEEDTEST,
     SERVICE_SEND_PLAYER_COMMAND,
     SERVICE_SEND_SMS,
+    SERVICE_SET_FAMILY_PROFILE_BLOCK,
     SERVICE_SET_GUEST_WIFI,
     SERVICE_SET_HOST_BLOCK,
     SERVICE_WAKE_ON_LAN,
@@ -34,6 +36,7 @@ from .const import (
     WS_ACK_DEVICE,
     WS_ADD_NAT_RULE,
     WS_ADD_STATIC_LEASE,
+    WS_DELETE_FAMILY_PROFILE,
     WS_DELETE_NAT_RULE,
     WS_DELETE_SMS,
     WS_DELETE_STATIC_LEASE,
@@ -45,8 +48,11 @@ from .const import (
     WS_REBOOT,
     WS_REBOOT_REPEATER,
     WS_REFRESH_NOW,
+    WS_RUN_NETWORK_DIAG,
     WS_RUN_SPEEDTEST,
+    WS_SAVE_FAMILY_PROFILE,
     WS_SEND_SMS,
+    WS_SET_FAMILY_PROFILE_BLOCK,
     WS_SET_HOST_ALIAS,
     WS_SET_HOST_BLOCK,
     WS_SET_LED,
@@ -56,6 +62,12 @@ from .const import (
 )
 from .coordinator import DomoLinkBoxCoordinator
 from .drivers import BoxDriverError, create_box_driver
+from .network_tools import (
+    async_diag_dns,
+    async_diag_ping,
+    async_diag_port_scan,
+    async_diag_traceroute,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -170,7 +182,33 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
             snap_dict = coord.get_admin_snapshot()
             if snap_dict is not None:
                 boxes.append(snap_dict)
-        connection.send_result(msg["id"], {"version": VERSION, "boxes": boxes})
+        multi_wan: dict[str, Any] | None = None
+        if len(boxes) >= 2:
+            online_boxes = [b for b in boxes if (b.get("wan") or {}).get("connected")]
+            primary = online_boxes[0] if online_boxes else boxes[0]
+            multi_wan = {
+                "total_boxes": len(boxes),
+                "online_boxes": len(online_boxes),
+                "primary_entry_id": primary.get("entry_id"),
+                "boxes": [
+                    {
+                        "entry_id": b.get("entry_id"),
+                        "operator": (b.get("device") or {}).get("operator"),
+                        "model_name": (b.get("device") or {}).get("model_name"),
+                        "connected": (b.get("wan") or {}).get("connected"),
+                        "link_type": (b.get("wan") or {}).get("link_type"),
+                        "rate_down_kbps": (b.get("wan") or {}).get("rate_down_kbps"),
+                        "rate_up_kbps": (b.get("wan") or {}).get("rate_up_kbps"),
+                        "ping_ms": (b.get("wan") or {}).get("ping_ms"),
+                        "uptime_24h": (b.get("wan_uptime") or {}).get("pct_24h"),
+                    }
+                    for b in boxes
+                ],
+            }
+        payload: dict[str, Any] = {"version": VERSION, "boxes": boxes}
+        if multi_wan is not None:
+            payload["multi_wan"] = multi_wan
+        connection.send_result(msg["id"], payload)
 
     @websocket_api.websocket_command(
         {
@@ -789,6 +827,126 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
             return
         connection.send_result(msg["id"], {"ok": True})
 
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_RUN_NETWORK_DIAG,
+            vol.Optional("entry_id"): str,
+            vol.Required("tool"): vol.In(["ping", "dns", "port_scan", "traceroute"]),
+            vol.Required("target"): str,
+            vol.Optional("count", default=4): int,
+            vol.Optional("ports"): [int],
+            vol.Optional("max_hops", default=12): int,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_run_network_diag(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        tool = str(msg["tool"])
+        target = str(msg["target"])
+        try:
+            if tool == "ping":
+                res = await async_diag_ping(target, count=int(msg.get("count", 4)))
+            elif tool == "dns":
+                res = await async_diag_dns(target)
+            elif tool == "port_scan":
+                res = await async_diag_port_scan(target, ports=msg.get("ports"))
+            else:
+                res = await async_diag_traceroute(target, max_hops=int(msg.get("max_hops", 12)))
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid_target", str(err))
+            return
+        connection.send_result(msg["id"], res)
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SAVE_FAMILY_PROFILE,
+            vol.Optional("entry_id"): str,
+            vol.Optional("id"): str,
+            vol.Required("name"): str,
+            vol.Optional("icon", default="👨‍👩‍👧‍👦"): str,
+            vol.Optional("macs", default=list): [str],
+            vol.Optional("blocked", default=False): bool,
+            vol.Optional("schedule_enabled", default=False): bool,
+            vol.Optional("off_time", default="22:00"): str,
+            vol.Optional("on_time", default="07:00"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_save_family_profile(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        profile = {
+            "id": msg.get("id"),
+            "name": msg["name"],
+            "icon": msg.get("icon", "👨‍👩‍👧‍👦"),
+            "macs": msg.get("macs", []),
+            "blocked": msg.get("blocked", False),
+            "schedule_enabled": msg.get("schedule_enabled", False),
+            "off_time": msg.get("off_time", "22:00"),
+            "on_time": msg.get("on_time", "07:00"),
+        }
+        saved = await coords[0][1].async_save_family_profile(profile)
+        connection.send_result(msg["id"], {"ok": True, "profile": saved})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_DELETE_FAMILY_PROFILE,
+            vol.Optional("entry_id"): str,
+            vol.Required("profile_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_delete_family_profile(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        deleted = await coords[0][1].async_delete_family_profile(str(msg["profile_id"]))
+        connection.send_result(msg["id"], {"ok": True, "deleted": deleted})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SET_FAMILY_PROFILE_BLOCK,
+            vol.Optional("entry_id"): str,
+            vol.Required("profile_id"): str,
+            vol.Required("blocked"): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_family_profile_block(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        saved = await coords[0][1].async_set_family_profile_block(
+            str(msg["profile_id"]), bool(msg["blocked"])
+        )
+        if saved is None:
+            connection.send_error(msg["id"], "not_found", "Family profile not found")
+            return
+        connection.send_result(msg["id"], {"ok": True, "profile": saved})
+
     websocket_api.async_register_command(hass, ws_get_snapshot)
     websocket_api.async_register_command(hass, ws_get_card_data)
     websocket_api.async_register_command(hass, ws_set_wifi)
@@ -813,6 +971,10 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_set_mobile_data)
     websocket_api.async_register_command(hass, ws_send_sms)
     websocket_api.async_register_command(hass, ws_delete_sms)
+    websocket_api.async_register_command(hass, ws_run_network_diag)
+    websocket_api.async_register_command(hass, ws_save_family_profile)
+    websocket_api.async_register_command(hass, ws_delete_family_profile)
+    websocket_api.async_register_command(hass, ws_set_family_profile_block)
     domain_data["ws_registered"] = True
 
 
@@ -882,6 +1044,21 @@ def _register_services(hass: HomeAssistant) -> None:
             await coord.async_send_sms(phone, message)
             return
 
+    async def handle_ack_device(call: ServiceCall) -> None:
+        mac = str(call.data.get("mac") or "ALL").strip()
+        if not mac:
+            return
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.async_ack_device(mac)
+
+    async def handle_set_family_profile_block(call: ServiceCall) -> None:
+        profile_id = str(call.data.get("profile_id") or "").strip()
+        blocked = bool(call.data.get("blocked", True))
+        if not profile_id:
+            return
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.async_set_family_profile_block(profile_id, blocked)
+
     hass.services.async_register(DOMAIN, SERVICE_REBOOT, handle_reboot)
     hass.services.async_register(DOMAIN, SERVICE_REFRESH, handle_refresh)
     hass.services.async_register(DOMAIN, SERVICE_SET_GUEST_WIFI, handle_guest_wifi)
@@ -890,6 +1067,10 @@ def _register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(DOMAIN, SERVICE_SET_HOST_BLOCK, handle_set_host_block)
     hass.services.async_register(DOMAIN, SERVICE_RUN_SPEEDTEST, handle_run_speedtest)
     hass.services.async_register(DOMAIN, SERVICE_SEND_SMS, handle_send_sms)
+    hass.services.async_register(DOMAIN, SERVICE_ACK_DEVICE, handle_ack_device)
+    hass.services.async_register(
+        DOMAIN, SERVICE_SET_FAMILY_PROFILE_BLOCK, handle_set_family_profile_block
+    )
     domain_data["services_registered"] = True
 
 

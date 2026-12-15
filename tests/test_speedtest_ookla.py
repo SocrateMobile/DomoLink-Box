@@ -240,7 +240,7 @@ def test_ookla_speedtest_cloudflare_fallback_and_wan_probe() -> None:
 
 def test_coordinator_lock_history_and_ws_commands() -> None:
     """Coordinator caches servers, guards concurrency with Lock, caps history at 15, and WS API works."""
-    assert VERSION == "3.0.6"
+    assert VERSION == "4.0.0"
 
     sample_servers = [
         {
@@ -313,13 +313,13 @@ def test_coordinator_lock_history_and_ws_commands() -> None:
 
     asyncio.run(_run_concurrent())
     assert max_concurrent == 1
-    assert len(coord.speedtest_history) == 15
+    assert len(coord.speedtest_history) == 18
     assert coord.speedtest_progress["running"] is False
     assert coord.speedtest_progress["phase"] == "done"
 
     snap = coord.get_admin_snapshot()
     assert snap is not None
-    assert len(snap["speedtest_history"]) == 15
+    assert len(snap["speedtest_history"]) == 18
     assert len(snap["speedtest_servers"]) == 1
     assert snap["speedtest_progress"]["phase"] == "done"
 
@@ -342,7 +342,7 @@ def test_coordinator_lock_history_and_ws_commands() -> None:
     assert sent[-1][1]["servers"][0]["id"] == "42"
 
     asyncio.run(ws_cmds["ws_get_speedtest_status"](hass, conn, {"id": 2, "type": WS_GET_SPEEDTEST_STATUS}))
-    assert len(sent[-1][1]["history"]) == 15
+    assert len(sent[-1][1]["history"]) == 18
     assert sent[-1][1]["last_speedtest"]["bufferbloat_grade"] == "A+"
 
     with patch("custom_components.domolink_box.coordinator.async_run_ookla_speedtest", side_effect=fake_speedtest):

@@ -523,7 +523,334 @@ function _shortLabel(text, maxLen = 14) {
   return `${s.slice(0, maxLen - 1)}…`;
 }
 
-function _renderStarTopology(dev, wan, repeaters, hosts, theme, showAll) {
+function _formatLastSeen(iso) {
+  if (!iso) return "—";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
+  } catch (_e) {
+    return String(iso);
+  }
+}
+
+function _renderPresenceBar24h(presence24h) {
+  const raw = Array.isArray(presence24h) ? presence24h : [];
+  if (raw.length === 0) {
+    return '<span class="sub">Historique 24h indisponible</span>';
+  }
+  const segs = raw.slice(-24);
+  const bars = segs
+    .map((v, idx) => {
+      const present = typeof v === "boolean" ? v : (typeof v === "number" ? v > 0 : Boolean(v && (v.online || v.active || v.present || v.pct > 0)));
+      const hoursAgo = segs.length - 1 - idx;
+      const tip = hoursAgo === 0 ? "Dernière heure" : `Il y a ${hoursAgo}h`;
+      const color = present ? "#34d399" : "rgba(148, 163, 184, 0.25)";
+      return `<span title="${_escapeHtml(tip)} : ${present ? "Présent" : "Absent"}" style="flex:1;height:14px;border-radius:2px;background:${color};min-width:4px;"></span>`;
+    })
+    .join("");
+  return `<div style="display:flex;align-items:center;gap:2px;width:100%;max-width:260px;" aria-label="Présence 24h">${bars}</div>`;
+}
+
+function _renderUptimeBar48h(wanUptime, wanConnected) {
+  const wu = wanUptime && typeof wanUptime === "object" ? wanUptime : {};
+  const pct24 = wu.pct_24h !== null && wu.pct_24h !== undefined ? `${Number(wu.pct_24h).toFixed(1)}%` : "—";
+  const pct7d = wu.pct_7d !== null && wu.pct_7d !== undefined ? `${Number(wu.pct_7d).toFixed(1)}%` : "—";
+  const pct30d = wu.pct_30d !== null && wu.pct_30d !== undefined ? `${Number(wu.pct_30d).toFixed(1)}%` : "—";
+
+  const rawSegs =
+    (Array.isArray(wu.segments_48h) && wu.segments_48h) ||
+    (Array.isArray(wu.bars_48h) && wu.bars_48h) ||
+    (Array.isArray(wu.buckets_48h) && wu.buckets_48h) ||
+    (Array.isArray(wu.history_48h) && wu.history_48h) ||
+    [];
+
+  const segs = rawSegs.length > 0
+    ? rawSegs.slice(-48)
+    : Array.from({ length: 48 }, (_, i) => (i === 47 ? (wanConnected ? "up" : "down") : "unknown"));
+
+  const barsHtml = segs
+    .map((seg, idx) => {
+      const hoursAgo = segs.length - 1 - idx;
+      let status = "unknown";
+      let tipExtra = "";
+      if (typeof seg === "string") {
+        const s = seg.toLowerCase();
+        if (s === "up" || s === "ok" || s === "online") status = "up";
+        else if (s === "degraded" || s === "warn" || s === "warning" || s === "partial") status = "warn";
+        else if (s === "down" || s === "ko" || s === "offline" || s === "outage") status = "down";
+      } else if (typeof seg === "number") {
+        status = seg >= 99 ? "up" : (seg > 0 ? "warn" : "down");
+        tipExtra = ` (${seg}%)`;
+      } else if (seg && typeof seg === "object") {
+        const st = String(seg.status || seg.state || "").toLowerCase();
+        if (st === "up" || st === "ok" || seg.up === true) status = "up";
+        else if (st === "degraded" || st === "warn" || st === "partial") status = "warn";
+        else if (st === "down" || st === "ko" || seg.up === false) status = "down";
+        else if (seg.uptime_pct !== undefined) {
+          const p = Number(seg.uptime_pct);
+          status = p >= 99 ? "up" : (p > 0 ? "warn" : "down");
+          tipExtra = ` (${p.toFixed(1)}%)`;
+        }
+        if (seg.ts_iso) tipExtra += ` • ${_formatLastSeen(seg.ts_iso)}`;
+        if (seg.label) tipExtra += ` • ${seg.label}`;
+      }
+      const color =
+        status === "up"
+          ? "#34d399"
+          : status === "warn"
+            ? "#fbbf24"
+            : status === "down"
+              ? "#f87171"
+              : "rgba(148, 163, 184, 0.25)";
+      const statusLabel =
+        status === "up"
+          ? "En ligne"
+          : status === "warn"
+            ? "Dégradé"
+            : status === "down"
+              ? "Coupure"
+              : "Donnée non collectée";
+      const timeLabel = hoursAgo === 0 ? "Maintenant" : `H-${hoursAgo}`;
+      return `<span class="uptime-seg" title="${_escapeHtml(`${timeLabel} : ${statusLabel}${tipExtra}`)}" style="background:${color};"></span>`;
+    })
+    .join("");
+
+  return `
+    <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--dl-border);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--dl-muted);margin-bottom:6px;">
+        <span>24h: <strong style="color:var(--dl-text-strong);">${_escapeHtml(pct24)}</strong> • 7j: <strong style="color:var(--dl-text-strong);">${_escapeHtml(pct7d)}</strong> • 30j: <strong style="color:var(--dl-text-strong);">${_escapeHtml(pct30d)}</strong></span>
+        <button id="btn-open-uptime-modal" class="mini-btn" title="Voir le journal des coupures et événements WAN">📋 Journal</button>
+      </div>
+      <div class="uptime-bar-48" aria-label="Disponibilité 48h">${barsHtml}</div>
+    </div>
+  `;
+}
+
+function _portLedColor(isUp, speedMbps) {
+  if (!isUp) return "#6e7681";
+  const sp = Number(speedMbps) || 0;
+  if (sp >= 2500) return "#34d399";
+  if (sp >= 1000) return "#38bdf8";
+  return "#fbbf24";
+}
+
+function _renderPortSvg(portType, ledColor, isUp) {
+  const stroke = isUp ? "var(--dl-text)" : "var(--dl-muted)";
+  const p = String(portType || "rj45").toLowerCase();
+  let inner = "";
+  if (p === "sfp+" || p === "sfp") {
+    inner = `
+      <rect x="4" y="8" width="32" height="20" rx="3" fill="none" stroke="${stroke}" stroke-width="1.8"/>
+      <rect x="9" y="13" width="22" height="10" rx="1.5" fill="none" stroke="${stroke}" stroke-width="1.2" opacity="0.75"/>
+      <line x1="12" y1="18" x2="28" y2="18" stroke="${ledColor}" stroke-width="2"/>
+    `;
+  } else if (p === "usb") {
+    inner = `
+      <rect x="6" y="10" width="28" height="16" rx="2.5" fill="none" stroke="${stroke}" stroke-width="1.8"/>
+      <rect x="10" y="15" width="20" height="5" rx="1" fill="${ledColor}" opacity="0.8"/>
+    `;
+  } else if (p === "phone") {
+    inner = `
+      <rect x="8" y="6" width="24" height="24" rx="3" fill="none" stroke="${stroke}" stroke-width="1.8"/>
+      <path d="M14 6v5M18 6v5M22 6v5M26 6v5" stroke="${stroke}" stroke-width="1.3"/>
+      <rect x="15" y="24" width="10" height="5" rx="1" fill="none" stroke="${stroke}" stroke-width="1.2"/>
+    `;
+  } else {
+    // rj45
+    inner = `
+      <rect x="6" y="6" width="28" height="24" rx="3" fill="none" stroke="${stroke}" stroke-width="1.8"/>
+      <path d="M11 6v6M15 6v6M19 6v6M23 6v6M27 6v6" stroke="${stroke}" stroke-width="1.3"/>
+      <rect x="14" y="23" width="12" height="6" rx="1" fill="none" stroke="${stroke}" stroke-width="1.2"/>
+    `;
+  }
+  return `
+    <svg width="40" height="36" viewBox="0 0 40 36" style="display:block;">
+      ${inner}
+      <circle cx="34" cy="6" r="3.2" fill="${ledColor}"/>
+    </svg>
+  `;
+}
+
+function _renderPhysicalPortsStrip(ports) {
+  const list = Array.isArray(ports) ? ports : [];
+  if (list.length === 0) return "";
+  const items = list
+    .map((pt) => {
+      const pType = String(pt.type || pt.port_type || "rj45").toLowerCase();
+      const isUp = Boolean(pt.up ?? pt.connected ?? pt.link_up ?? pt.active ?? (String(pt.state || "").toLowerCase() === "up"));
+      const speed = Number(pt.speed_mbps ?? pt.link_speed_mbps ?? pt.speed ?? 0);
+      const led = _portLedColor(isUp, speed);
+      const label = pt.name || pt.label || pt.id || pType.toUpperCase();
+      const speedText = isUp ? (_formatLinkSpeed(speed) || "Actif") : "Inactif";
+      const tip = `${label} (${pType.toUpperCase()}) • ${speedText}${pt.device_name ? ` • ${pt.device_name}` : ""}`;
+      return `
+        <div class="port-chip ${isUp ? "up" : "down"}" title="${_escapeHtml(tip)}">
+          ${_renderPortSvg(pType, led, isUp)}
+          <div class="port-name">${_escapeHtml(label)}</div>
+          <div class="port-speed" style="color:${led};">${_escapeHtml(speedText)}</div>
+        </div>
+      `;
+    })
+    .join("");
+  return `
+    <div class="card" style="margin-top:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+        <div class="kpi-label">Ports Physiques Box (${list.length})</div>
+        <div class="sub" style="display:flex;gap:10px;flex-wrap:wrap;">
+          <span><strong style="color:#34d399;">●</strong> ≥ 2.5G</span>
+          <span><strong style="color:#38bdf8;">●</strong> 1G</span>
+          <span><strong style="color:#fbbf24;">●</strong> ≤ 100M</span>
+          <span><strong style="color:#6e7681;">●</strong> Inactif</span>
+        </div>
+      </div>
+      <div class="ports-strip">${items}</div>
+    </div>
+  `;
+}
+
+function _renderTopBandwidthConsumers(hosts) {
+  const active = (Array.isArray(hosts) ? hosts : []).filter((h) => h.active);
+  const pool = active.length > 0 ? active : (Array.isArray(hosts) ? hosts : []);
+  if (pool.length === 0) return "";
+
+  const hasTraffic = pool.some(
+    (h) => (Number(h.rx_rate_kbps) || 0) > 0 || (Number(h.tx_rate_kbps) || 0) > 0
+  );
+
+  const sorted = [...pool]
+    .sort((a, b) => {
+      if (hasTraffic) {
+        const ta = (Number(a.rx_rate_kbps) || 0) + (Number(a.tx_rate_kbps) || 0);
+        const tb = (Number(b.rx_rate_kbps) || 0) + (Number(b.tx_rate_kbps) || 0);
+        return tb - ta;
+      }
+      return (Number(b.link_speed_mbps) || 0) - (Number(a.link_speed_mbps) || 0);
+    })
+    .slice(0, 5);
+
+  const maxVal = hasTraffic
+    ? Math.max(10, ...sorted.map((h) => (Number(h.rx_rate_kbps) || 0) + (Number(h.tx_rate_kbps) || 0)))
+    : Math.max(100, ...sorted.map((h) => Number(h.link_speed_mbps) || 0));
+
+  const rows = sorted
+    .map((h) => {
+      const rx = Number(h.rx_rate_kbps) || 0;
+      const tx = Number(h.tx_rate_kbps) || 0;
+      const val = hasTraffic ? rx + tx : (Number(h.link_speed_mbps) || 0);
+      const pct = Math.min(100, Math.max(4, Math.round((val / maxVal) * 100)));
+      const metricText = hasTraffic
+        ? `↓ ${_formatRate(rx)} • ↑ ${_formatRate(tx)}`
+        : (_formatLinkSpeed(h.link_speed_mbps) || (h.connection_type === "wifi" ? "Wi-Fi" : "Ethernet"));
+      return `
+        <div class="top-consumer-row clickable-row" data-mac="${_escapeHtml(h.mac || "")}" title="Cliquer pour ouvrir la fiche appareil">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;">
+            <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_escapeHtml(h.hostname || h.mac || "Appareil")}${_renderTagBadge(h.custom_tag)}</span>
+            <span style="font-size:12px;color:var(--dl-muted);white-space:nowrap;">${_escapeHtml(metricText)}</span>
+          </div>
+          <div style="height:5px;border-radius:999px;background:var(--dl-border);margin-top:5px;overflow:hidden;">
+            <div style="height:100%;width:${pct}%;background:${hasTraffic ? "#34d399" : "#38bdf8"};border-radius:999px;"></div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  return `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div class="kpi-label">Top Consommateurs LAN</div>
+        <span class="sub">${hasTraffic ? "Trafic temps réel" : "Trié par vitesse de lien (trafic client non exposé)"}</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;">${rows}</div>
+    </div>
+  `;
+}
+
+function _renderSpeedtestHistoryChart(stHistory) {
+  const raw = Array.isArray(stHistory) ? stHistory : [];
+  if (raw.length < 2) {
+    return '<div class="sub" style="padding:10px 0;">Au moins 2 speedtests requis pour afficher la courbe d\'évolution.</div>';
+  }
+  const pts = [...raw]
+    .sort((a, b) => {
+      const ta = a.ts_iso ? new Date(a.ts_iso).getTime() : 0;
+      const tb = b.ts_iso ? new Date(b.ts_iso).getTime() : 0;
+      return ta - tb;
+    })
+    .slice(-40);
+
+  const W = 720;
+  const H = 190;
+  const padL = 48;
+  const padR = 16;
+  const padT = 16;
+  const padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const maxVal = Math.max(
+    100,
+    ...pts.map((p) => Math.max(Number(p.download_mbps) || 0, Number(p.upload_mbps) || 0))
+  );
+
+  const xy = (idx, val) => {
+    const x = padL + (idx / Math.max(1, pts.length - 1)) * plotW;
+    const y = padT + plotH - ((Number(val) || 0) / maxVal) * plotH;
+    return [x.toFixed(1), y.toFixed(1)];
+  };
+
+  const dlPts = pts.map((p, i) => xy(i, p.download_mbps).join(",")).join(" ");
+  const ulPts = pts.map((p, i) => xy(i, p.upload_mbps).join(",")).join(" ");
+  const dlArea = `${padL},${padT + plotH} ${dlPts} ${padL + plotW},${padT + plotH}`;
+
+  const gridLines = [0, 0.5, 1]
+    .map((frac) => {
+      const y = (padT + plotH - frac * plotH).toFixed(1);
+      const val = Math.round(frac * maxVal);
+      return `
+        <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--dl-border)" stroke-dasharray="3 3"/>
+        <text x="${padL - 6}" y="${Number(y) + 4}" text-anchor="end" fill="var(--dl-muted)" font-size="10">${val}</text>
+      `;
+    })
+    .join("");
+
+  const dots = pts
+    .map((p, i) => {
+      const [dx, dy] = xy(i, p.download_mbps);
+      const [ux, uy] = xy(i, p.upload_mbps);
+      const dt = p.ts_iso ? new Date(p.ts_iso).toLocaleString("fr-FR") : `#${i + 1}`;
+      const dl = p.download_mbps !== undefined && p.download_mbps !== null ? Number(p.download_mbps).toFixed(1) : "—";
+      const ul = p.upload_mbps !== undefined && p.upload_mbps !== null ? Number(p.upload_mbps).toFixed(1) : "—";
+      const png = p.latency_ms ?? p.ping_ms ?? "—";
+      const tip = `${dt} • DL: ${dl} Mb/s • UL: ${ul} Mb/s • Ping: ${png} ms`;
+      return `
+        <circle cx="${dx}" cy="${dy}" r="3.2" fill="#34d399"><title>${_escapeHtml(tip)}</title></circle>
+        <circle cx="${ux}" cy="${uy}" r="2.8" fill="#c084fc"><title>${_escapeHtml(tip)}</title></circle>
+      `;
+    })
+    .join("");
+
+  const firstDate = pts[0].ts_iso ? new Date(pts[0].ts_iso).toLocaleDateString("fr-FR") : "";
+  const lastDate = pts[pts.length - 1].ts_iso ? new Date(pts[pts.length - 1].ts_iso).toLocaleDateString("fr-FR") : "";
+
+  return `
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;max-height:210px;display:block;margin-top:8px;">
+      ${gridLines}
+      <polygon points="${dlArea}" fill="#34d399" opacity="0.10"/>
+      <polyline fill="none" stroke="#34d399" stroke-width="2.4" stroke-linejoin="round" points="${dlPts}"/>
+      <polyline fill="none" stroke="#c084fc" stroke-width="2.1" stroke-linejoin="round" points="${ulPts}"/>
+      ${dots}
+      <text x="${padL}" y="${H - 6}" fill="var(--dl-muted)" font-size="10">${_escapeHtml(firstDate)}</text>
+      <text x="${W - padR}" y="${H - 6}" text-anchor="end" fill="var(--dl-muted)" font-size="10">${_escapeHtml(lastDate)}</text>
+    </svg>
+    <div class="sub" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:4px;">
+      <span><strong style="color:#34d399;">━</strong> Download (Mb/s) &nbsp; <strong style="color:#c084fc;">━</strong> Upload (Mb/s)</span>
+      <span>${pts.length} derniers tests • Max : ${_escapeHtml(maxVal.toFixed(0))} Mb/s</span>
+    </div>
+  `;
+}
+
+function _renderStarTopology(dev, wan, wifi, repeaters, hosts, theme, showAll, meshFilter, zoom, pan) {
   const W = 980;
   const H = 660;
   const CX = 490;
@@ -532,7 +859,17 @@ function _renderStarTopology(dev, wan, repeaters, hosts, theme, showAll) {
   const R_SAT_REP = 92;
   const R_SAT_GW = 122;
 
-  const activeHosts = hosts.filter((h) => h.active);
+  const filterHost = (h) => {
+    if (!h.active) return false;
+    if (meshFilter === "wifi") return h.connection_type === "wifi";
+    if (meshFilter === "weak") {
+      const rssi = h.rssi_dbm ?? h.wifi_signal_dbm;
+      return h.connection_type === "wifi" && rssi !== null && rssi !== undefined && Number(rssi) < -70;
+    }
+    return true;
+  };
+
+  const activeHosts = hosts.filter(filterHost);
   const repIds = new Set(repeaters.map((r) => r.id));
   const gwHostsAll = activeHosts.filter(
     (h) => !h.parent_node_id || h.parent_node_id === "gateway" || !repIds.has(h.parent_node_id)
@@ -571,9 +908,9 @@ function _renderStarTopology(dev, wan, repeaters, hosts, theme, showAll) {
     nodes.push(
       `<g class="star-sat" data-node="gateway" style="cursor:pointer;">
         <title>${_escapeHtml(tip)}</title>
-        <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="10" fill="#161b22" stroke="${stroke}" stroke-width="1.8"/>
+        <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="10" fill="var(--dl-modal-bg)" stroke="${stroke}" stroke-width="1.8"/>
         <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="3.5" fill="${stroke}"/>
-        <text x="${sx.toFixed(1)}" y="${(sy + 21).toFixed(1)}" text-anchor="middle" fill="#c9d1d9" font-size="10">${_escapeHtml(_shortLabel(h.hostname, 13))}</text>
+        <text x="${sx.toFixed(1)}" y="${(sy + 21).toFixed(1)}" text-anchor="middle" fill="var(--dl-text)" font-size="10">${_escapeHtml(_shortLabel(h.hostname, 13))}</text>
       </g>`
     );
   });
@@ -590,7 +927,7 @@ function _renderStarTopology(dev, wan, repeaters, hosts, theme, showAll) {
     const my = (CY + y) / 2;
     const linkTxt = isEthBack ? "RJ45" : (rep.signal_dbm ? `${rep.signal_dbm} dBm` : "Wi-Fi");
     lines.push(
-      `<rect x="${(mx - 26).toFixed(1)}" y="${(my - 9).toFixed(1)}" width="52" height="18" rx="9" fill="#0d1117" stroke="${backColor}" stroke-width="1"/>
+      `<rect x="${(mx - 26).toFixed(1)}" y="${(my - 9).toFixed(1)}" width="52" height="18" rx="9" fill="var(--dl-input-bg)" stroke="${backColor}" stroke-width="1"/>
        <text x="${mx.toFixed(1)}" y="${(my + 3).toFixed(1)}" text-anchor="middle" fill="${backColor}" font-size="10" font-weight="600">${_escapeHtml(linkTxt)}</text>`
     );
 
@@ -613,20 +950,24 @@ function _renderStarTopology(dev, wan, repeaters, hosts, theme, showAll) {
       nodes.push(
         `<g class="star-sat" data-node="repeater" data-rep-id="${_escapeHtml(rep.id)}" data-rep-name="${_escapeHtml(rep.name)}" data-rep-model="${_escapeHtml(rep.model)}" style="cursor:pointer;">
           <title>${_escapeHtml(tip)}</title>
-          <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="9" fill="#161b22" stroke="${stroke}" stroke-width="1.6"/>
+          <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="9" fill="var(--dl-modal-bg)" stroke="${stroke}" stroke-width="1.6"/>
           <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="3" fill="${stroke}"/>
-          <text x="${sx.toFixed(1)}" y="${(sy + 19).toFixed(1)}" text-anchor="middle" fill="#c9d1d9" font-size="9.5">${_escapeHtml(_shortLabel(h.hostname, 12))}</text>
+          <text x="${sx.toFixed(1)}" y="${(sy + 19).toFixed(1)}" text-anchor="middle" fill="var(--dl-text)" font-size="9.5">${_escapeHtml(_shortLabel(h.hostname, 12))}</text>
         </g>`
       );
     });
 
     const extraCount = repHosts.length - satShown.length;
+    const repCh = rep.channel || (Array.isArray(rep.radios) && rep.radios[0] && rep.radios[0].channel);
+    const repW = rep.channel_width_mhz || rep.bandwidth_mhz || (Array.isArray(rep.radios) && rep.radios[0] && (rep.radios[0].width_mhz || rep.radios[0].channel_width));
+    const repRadioBadge = repCh ? `CH ${repCh}${repW ? ` • ${repW} MHz` : ""}` : "";
     nodes.push(
       `<g class="rep-card-click" data-rep-id="${_escapeHtml(rep.id)}" data-rep-name="${_escapeHtml(rep.name)}" data-rep-model="${_escapeHtml(rep.model)}" style="cursor:pointer;">
         <title>${_escapeHtml(rep.name)} (${repHosts.length} appareils) — Cliquer pour ouvrir</title>
-        <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="31" fill="#161b22" stroke="${backColor}" stroke-width="2.4"/>
-        <text x="${x.toFixed(1)}" y="${(y - 3).toFixed(1)}" text-anchor="middle" fill="#f0f6fc" font-size="11" font-weight="700">${_escapeHtml(_shortLabel(rep.name, 11))}</text>
-        <text x="${x.toFixed(1)}" y="${(y + 12).toFixed(1)}" text-anchor="middle" fill="#8b949e" font-size="10">${repHosts.length} app.${extraCount > 0 ? ` (+${extraCount})` : ""}</text>
+        <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="31" fill="var(--dl-modal-bg)" stroke="${backColor}" stroke-width="2.4"/>
+        <text x="${x.toFixed(1)}" y="${(y - 3).toFixed(1)}" text-anchor="middle" fill="var(--dl-text-strong)" font-size="11" font-weight="700">${_escapeHtml(_shortLabel(rep.name, 11))}</text>
+        <text x="${x.toFixed(1)}" y="${(y + 12).toFixed(1)}" text-anchor="middle" fill="var(--dl-muted)" font-size="10">${repHosts.length} app.${extraCount > 0 ? ` (+${extraCount})` : ""}</text>
+        ${repRadioBadge ? `<text x="${x.toFixed(1)}" y="${(y + 44).toFixed(1)}" text-anchor="middle" fill="#38bdf8" font-size="9.5" font-weight="600">${_escapeHtml(repRadioBadge)}</text>` : ""}
       </g>`
     );
   });
@@ -636,21 +977,38 @@ function _renderStarTopology(dev, wan, repeaters, hosts, theme, showAll) {
   const centerNode = `
     <g id="mesh-open-box-modal" style="cursor:pointer;">
       <title>${_escapeHtml(dev.model_name || theme.label)} — Cliquer pour voir les appareils directs</title>
-      <circle cx="${CX}" cy="${CY}" r="48" fill="#0d1117" stroke="${theme.accent}" stroke-width="3"/>
+      <circle cx="${CX}" cy="${CY}" r="48" fill="var(--dl-input-bg)" stroke="${theme.accent}" stroke-width="3"/>
       <circle cx="${CX}" cy="${CY}" r="54" fill="none" stroke="${theme.accent}" stroke-opacity="0.25" stroke-width="2"/>
-      <text x="${CX}" y="${CY - 8}" text-anchor="middle" fill="#f0f6fc" font-size="12" font-weight="700">${_escapeHtml(_shortLabel(dev.model_name || theme.label, 14))}</text>
+      <text x="${CX}" y="${CY - 8}" text-anchor="middle" fill="var(--dl-text-strong)" font-size="12" font-weight="700">${_escapeHtml(_shortLabel(dev.model_name || theme.label, 14))}</text>
       <text x="${CX}" y="${CY + 8}" text-anchor="middle" fill="${wan.connected ? "#34d399" : "#f87171"}" font-size="10" font-weight="600">${wan.connected ? "● WAN OK" : "● WAN OFF"}</text>
-      <text x="${CX}" y="${CY + 22}" text-anchor="middle" fill="#8b949e" font-size="10">${gwDevices.length} directs${gwExtra > 0 ? ` (+${gwExtra})` : ""}</text>
+      <text x="${CX}" y="${CY + 22}" text-anchor="middle" fill="var(--dl-muted)" font-size="10">${gwDevices.length} directs${gwExtra > 0 ? ` (+${gwExtra})` : ""}</text>
     </g>
   `;
 
+  const gwRadios = Array.isArray(wifi && wifi.radios) ? wifi.radios : [];
+  const radioBadgesHtml = gwRadios.length > 0
+    ? `<div class="status-pills" style="margin-bottom:8px;">
+        ${gwRadios
+          .map((rad) => {
+            const band = rad.band || rad.freq || "Wi-Fi";
+            const ch = rad.channel ?? "—";
+            const w = rad.width_mhz ?? rad.channel_width ?? rad.bandwidth_mhz;
+            return `<span class="st-glass-badge-sm" style="border-color:rgba(56,189,248,0.45);"><span style="color:#38bdf8;">📡 ${_escapeHtml(band)}</span> CH ${_escapeHtml(ch)}${w ? ` • ${_escapeHtml(w)} MHz` : ""}</span>`;
+          })
+          .join("")}
+      </div>`
+    : "";
+
   return `
-    <div style="width:100%;overflow-x:auto;">
-      <svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:680px;height:auto;max-height:660px;display:block;margin:0 auto;">
-        ${lines.join("\n")}
-        ${nodes.join("\n")}
-        ${centerNode}
-      </svg>
+    ${radioBadgesHtml}
+    <div id="mesh-svg-wrap" class="mesh-svg-wrap">
+      <div id="mesh-svg-stage" style="transform:translate(${pan.x}px, ${pan.y}px) scale(${zoom});transform-origin:center center;transition:transform 0.06s ease-out;">
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:680px;height:auto;max-height:660px;display:block;margin:0 auto;">
+          ${lines.join("\n")}
+          ${nodes.join("\n")}
+          ${centerNode}
+        </svg>
+      </div>
     </div>
   `;
 }
@@ -661,19 +1019,39 @@ class DomoLinkBoxPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._hass = null;
     this._boxes = [];
+    this._multiWan = null;
+    this._familyProfiles = null;
     this._version = "";
     this._selectedEntryId = "";
     this._activeTab = "overview";
+    this._themeMode = (() => {
+      try {
+        const saved = localStorage.getItem("domolink_box_theme");
+        if (saved === "dark" || saved === "light" || saved === "auto") return saved;
+      } catch (_e) {}
+      return "auto";
+    })();
     this._hostSearch = "";
     this._searchFocused = false;
     this._acIndex = -1;
     this._hostFilter = "online";
     this._meshShowAll = false;
+    this._meshFilter = "all";
+    this._meshZoom = 1;
+    this._meshPan = { x: 0, y: 0 };
     this._showRebootConfirm = false;
     this._showNatForm = false;
+    this._showUptimeModal = false;
     this._aliasModal = null;
     this._nodeModal = null;
+    this._hostModal = null;
+    this._profileModal = null;
     this._modalShowOffline = false;
+    this._diagTarget = "1.1.1.1";
+    this._diagTool = "ping";
+    this._diagRunning = false;
+    this._diagResult = null;
+    this._diagError = "";
     this._busy = false;
     this._toast = "";
     this._lastFetch = 0;
@@ -685,6 +1063,14 @@ class DomoLinkBoxPanel extends HTMLElement {
     this._speedtestStatus = null;
     this._speedtestSamples = [];
     this._speedtestPollTimer = null;
+  }
+
+  _isDarkTheme() {
+    if (this._themeMode === "dark") return true;
+    if (this._themeMode === "light") return false;
+    return this._hass && this._hass.themes && typeof this._hass.themes.darkMode === "boolean"
+      ? this._hass.themes.darkMode
+      : true;
   }
 
   connectedCallback() {
@@ -703,9 +1089,17 @@ class DomoLinkBoxPanel extends HTMLElement {
 
   set hass(hass) {
     const first = !this._hass;
+    const prevDark = this._hass && this._hass.themes ? this._hass.themes.darkMode : undefined;
     this._hass = hass;
     if (first) {
       this._fetchSnapshot(true);
+    } else if (
+      this._themeMode === "auto" &&
+      hass &&
+      hass.themes &&
+      hass.themes.darkMode !== prevDark
+    ) {
+      this._render();
     }
   }
 
@@ -719,7 +1113,18 @@ class DomoLinkBoxPanel extends HTMLElement {
 
   async _fetchSnapshot(force = false) {
     if (!this._hass || !this._hass.callWS) return;
-    if (!force && (this._searchFocused || this._aliasModal || this._showNatForm || this._showRebootConfirm || this._speedtestRunning)) {
+    if (
+      !force &&
+      (this._searchFocused ||
+        this._aliasModal ||
+        this._hostModal ||
+        this._profileModal ||
+        this._showUptimeModal ||
+        this._showNatForm ||
+        this._showRebootConfirm ||
+        this._speedtestRunning ||
+        this._diagRunning)
+    ) {
       return;
     }
     const now = Date.now();
@@ -731,6 +1136,8 @@ class DomoLinkBoxPanel extends HTMLElement {
         this._version = String(res.version);
       }
       this._boxes = (res && Array.isArray(res.boxes)) ? res.boxes : [];
+      this._multiWan = res && res.multi_wan ? res.multi_wan : null;
+      this._familyProfiles = res && Array.isArray(res.family_profiles) ? res.family_profiles : null;
       if (this._boxes.length && !this._boxes.some((b) => b.entry_id === this._selectedEntryId)) {
         this._selectedEntryId = this._boxes[0].entry_id;
       }
@@ -999,6 +1406,7 @@ class DomoLinkBoxPanel extends HTMLElement {
     const box = this._currentBox();
     const op = (box && box.device && box.device.operator) || "freebox";
     const theme = OPERATOR_THEMES[op] || OPERATOR_THEMES.freebox;
+    const isDark = this._isDarkTheme();
 
     const styles = `
       <style>
@@ -1007,11 +1415,25 @@ class DomoLinkBoxPanel extends HTMLElement {
           display: block;
           min-height: 100vh;
           overflow-x: hidden;
-          background: radial-gradient(circle at 15% 0%, ${theme.glow}, transparent 42%), #0d1117;
-          color: #e6edf3;
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
           --accent: ${theme.accent};
           --accent-glow: ${theme.glow};
+          --dl-bg: ${isDark ? `radial-gradient(circle at 15% 0%, ${theme.glow}, transparent 42%), #0d1117` : `radial-gradient(circle at 15% 0%, ${theme.glow}, transparent 45%), #f3f6fa`};
+          --dl-card: ${isDark ? "rgba(22, 27, 34, 0.75)" : "rgba(255, 255, 255, 0.92)"};
+          --dl-card-hover: ${isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(15, 23, 42, 0.05)"};
+          --dl-text: ${isDark ? "#e6edf3" : "#1e293b"};
+          --dl-text-strong: ${isDark ? "#f0f6fc" : "#0f172a"};
+          --dl-muted: ${isDark ? "#8b949e" : "#64748b"};
+          --dl-border: ${isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(15, 23, 42, 0.10)"};
+          --dl-border-strong: ${isDark ? "rgba(255, 255, 255, 0.14)" : "rgba(15, 23, 42, 0.18)"};
+          --dl-input-bg: ${isDark ? "#0d1117" : "#ffffff"};
+          --dl-glass-bg: ${isDark ? "linear-gradient(135deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.04))" : "linear-gradient(135deg, rgba(255, 255, 255, 0.9), rgba(241, 245, 249, 0.8))"};
+          --dl-modal-bg: ${isDark ? "#161b22" : "#ffffff"};
+          --dl-header-bg: ${isDark ? "rgba(13, 17, 23, 0.92)" : "rgba(248, 250, 252, 0.92)"};
+          --dl-code: ${isDark ? "#93c5fd" : "#1d4ed8"};
+          --dl-shadow: ${isDark ? "0 12px 32px rgba(0, 0, 0, 0.35)" : "0 8px 24px rgba(15, 23, 42, 0.08)"};
+          background: var(--dl-bg);
+          color: var(--dl-text);
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         }
         .ha-header {
           display: none;
@@ -1021,17 +1443,17 @@ class DomoLinkBoxPanel extends HTMLElement {
           top: 0;
           z-index: 30;
           padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
-          background: rgba(13, 17, 23, 0.92);
+          background: var(--dl-header-bg);
           backdrop-filter: blur(12px);
           -webkit-backdrop-filter: blur(12px);
-          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+          border-bottom: 1px solid var(--dl-border);
         }
         .ha-header.force-show { display: flex; }
         .ha-header-title {
           font-size: 20px;
           font-weight: 700;
           letter-spacing: 0.01em;
-          color: #f0f6fc;
+          color: var(--dl-text-strong);
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
@@ -1040,9 +1462,9 @@ class DomoLinkBoxPanel extends HTMLElement {
         .topbar {
           display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between;
           gap: 12px; padding: 12px 18px; border-radius: 16px;
-          background: rgba(22, 27, 34, 0.78); backdrop-filter: blur(14px);
-          border: 1px solid rgba(255, 255, 255, 0.08);
-          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+          background: var(--dl-card); backdrop-filter: blur(14px);
+          border: 1px solid var(--dl-border);
+          box-shadow: var(--dl-shadow);
         }
         .brand { display: flex; align-items: center; gap: 12px; flex: 0 1 auto; min-width: 0; }
         .badge-op {
@@ -1052,60 +1474,62 @@ class DomoLinkBoxPanel extends HTMLElement {
         .title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
         .badge-ver {
           padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
-          background: rgba(255, 255, 255, 0.07); color: #8b949e;
-          border: 1px solid rgba(255, 255, 255, 0.12); white-space: nowrap; flex-shrink: 0;
+          background: var(--dl-card-hover); color: var(--dl-muted);
+          border: 1px solid var(--dl-border-strong); white-space: nowrap; flex-shrink: 0;
         }
-        h1 { margin: 0; font-size: 18px; font-weight: 700; color: #f0f6fc; white-space: nowrap; }
-        .sub { font-size: 11px; color: #8b949e; margin-top: 2px; }
+        h1 { margin: 0; font-size: 18px; font-weight: 700; color: var(--dl-text-strong); white-space: nowrap; }
+        .sub { font-size: 11px; color: var(--dl-muted); margin-top: 2px; }
         .actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; }
         .actions button, .actions select { flex-shrink: 0; }
-        .topbar #btn-refresh { padding: 6px 11px; font-size: 12px; }
-        select, input[type="search"], input[type="text"], input[type="tel"], textarea {
-          background: #0d1117; color: #e6edf3; border: 1px solid rgba(255, 255, 255, 0.14);
+        .topbar #btn-refresh, .topbar #btn-theme-toggle { padding: 6px 11px; font-size: 12px; }
+        select, input[type="search"], input[type="text"], input[type="tel"], input[type="time"], textarea {
+          background: var(--dl-input-bg); color: var(--dl-text); border: 1px solid var(--dl-border-strong);
           border-radius: 10px; padding: 8px 12px; font-size: 13px; outline: none;
           font-family: inherit;
         }
         button {
-          cursor: pointer; border: 1px solid rgba(255, 255, 255, 0.12);
-          background: rgba(255, 255, 255, 0.06); color: #f0f6fc;
+          cursor: pointer; border: 1px solid var(--dl-border-strong);
+          background: var(--dl-card-hover); color: var(--dl-text-strong);
           padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 600;
           transition: all 0.15s ease;
         }
-        button:hover:not(:disabled) { border-color: var(--accent); background: rgba(255, 255, 255, 0.11); }
+        button:hover:not(:disabled) { border-color: var(--accent); background: var(--dl-card-hover); }
         button:disabled { opacity: 0.5; cursor: wait; }
         button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-        button.danger { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+        button.danger { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.45); color: ${isDark ? "#fca5a5" : "#dc2626"}; }
+        .mini-btn { padding: 3px 8px; font-size: 11px; border-radius: 8px; }
         .tabs { display: flex; gap: 8px; margin: 20px 0; flex-wrap: wrap; }
         .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
         .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
         .card {
-          background: rgba(22, 27, 34, 0.75); backdrop-filter: blur(12px);
-          border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 16px; padding: 18px 20px;
+          background: var(--dl-card); backdrop-filter: blur(12px);
+          border: 1px solid var(--dl-border); border-radius: 16px; padding: 18px 20px;
+          box-shadow: ${isDark ? "none" : "0 2px 10px rgba(15, 23, 42, 0.04)"};
         }
-        .kpi-label { font-size: 12px; color: #8b949e; text-transform: uppercase; letter-spacing: 0.05em; }
-        .kpi-val { font-size: 26px; font-weight: 700; margin-top: 6px; color: #f0f6fc; }
-        .kpi-meta { font-size: 12px; color: #8b949e; margin-top: 6px; }
-        .pill-ok { color: #34d399; font-weight: 600; }
+        .kpi-label { font-size: 12px; color: var(--dl-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+        .kpi-val { font-size: 26px; font-weight: 700; margin-top: 6px; color: var(--dl-text-strong); }
+        .kpi-meta { font-size: 12px; color: var(--dl-muted); margin-top: 6px; }
+        .pill-ok { color: ${isDark ? "#34d399" : "#059669"}; font-weight: 600; }
         .status-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
         .status-pill {
           display: inline-flex; align-items: center; gap: 5px;
           padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
-          background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08);
+          background: var(--dl-card-hover); border: 1px solid var(--dl-border);
         }
-        .status-pill.ok { color: #34d399; border-color: rgba(52, 211, 153, 0.28); background: rgba(52, 211, 153, 0.1); }
-        .status-pill.ko { color: #f87171; border-color: rgba(248, 113, 113, 0.28); background: rgba(248, 113, 113, 0.1); }
-        .status-pill.na { color: #8b949e; }
+        .status-pill.ok { color: ${isDark ? "#34d399" : "#059669"}; border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.12); }
+        .status-pill.ko { color: ${isDark ? "#f87171" : "#dc2626"}; border-color: rgba(248, 113, 113, 0.35); background: rgba(248, 113, 113, 0.12); }
+        .status-pill.na { color: var(--dl-muted); }
         .menu-btn {
           display: inline-flex; align-items: center; justify-content: center;
           width: 46px; height: 46px; padding: 0; font-size: 26px; line-height: 1;
           border-radius: 12px; flex-shrink: 0;
-          background: rgba(255, 255, 255, 0.06);
-          border: 1px solid rgba(255, 255, 255, 0.12);
-          color: #f0f6fc;
+          background: var(--dl-card-hover);
+          border: 1px solid var(--dl-border-strong);
+          color: var(--dl-text-strong);
         }
         .menu-btn:hover:not(:disabled) {
-          background: rgba(255, 255, 255, 0.08);
-          border-color: rgba(255, 255, 255, 0.12);
+          background: var(--dl-card-hover);
+          border-color: var(--dl-border-strong);
         }
         .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
         @media (max-width: 870px) {
@@ -1127,61 +1551,73 @@ class DomoLinkBoxPanel extends HTMLElement {
           .toast { left: 12px; right: 12px; bottom: 16px; text-align: center; }
           .modal.modal-wide { padding: 16px; max-height: 88vh; }
         }
-        .pill-ko { color: #f87171; font-weight: 600; }
+        .pill-ko { color: ${isDark ? "#f87171" : "#dc2626"}; font-weight: 600; }
         table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 12px; }
-        th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
-        th { color: #8b949e; font-weight: 600; font-size: 11px; text-transform: uppercase; }
-        code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #93c5fd; }
+        th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--dl-border); }
+        th { color: var(--dl-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
+        code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--dl-code); }
         .qr-wrap { display: flex; flex-wrap: wrap; gap: 24px; align-items: center; margin-top: 12px; }
         .toast {
           position: fixed; bottom: 24px; right: 24px; z-index: 50;
-          background: #161b22; border: 1px solid var(--accent); color: #f0f6fc;
-          padding: 12px 18px; border-radius: 12px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+          background: var(--dl-modal-bg); border: 1px solid var(--accent); color: var(--dl-text-strong);
+          padding: 12px 18px; border-radius: 12px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
         }
         .modal-bg {
-          position: fixed; inset: 0; background: rgba(0, 0, 0, 0.68);
+          position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65);
           display: flex; align-items: center; justify-content: center; z-index: 60;
         }
         .modal {
-          background: #161b22; border: 1px solid rgba(255, 255, 255, 0.14);
-          border-radius: 16px; padding: 24px; max-width: 420px; width: 90%;
+          background: var(--dl-modal-bg); border: 1px solid var(--dl-border-strong);
+          border-radius: 16px; padding: 24px; max-width: 460px; width: 92%;
+          max-height: 88vh; overflow-y: auto;
+          box-shadow: 0 20px 50px rgba(0, 0, 0, 0.4);
         }
-        .section-title { font-size: 14px; font-weight: 700; margin: 18px 0 10px; color: #f0f6fc; }
+        .section-title { font-size: 14px; font-weight: 700; margin: 18px 0 10px; color: var(--dl-text-strong); }
         .badge-link {
           display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px;
-          background: rgba(255, 255, 255, 0.08); color: #93c5fd; margin-left: 6px;
+          background: var(--dl-card-hover); color: var(--dl-code); margin-left: 6px;
         }
         .remote-pad {
-          margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08);
+          margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--dl-border);
           display: flex; flex-direction: column; gap: 8px; align-items: center;
         }
         .remote-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
         .remote-btn { min-width: 46px; padding: 7px 10px; font-size: 12px; }
         .clickable-card { cursor: pointer; transition: border-color 0.15s ease, transform 0.12s ease; }
         .clickable-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+        .clickable-row { cursor: pointer; padding: 6px 8px; border-radius: 10px; transition: background 0.15s ease; }
+        .clickable-row:hover { background: var(--dl-card-hover); }
+        tbody tr.host-row-click { cursor: pointer; transition: background 0.12s ease; }
+        tbody tr.host-row-click:hover { background: var(--dl-card-hover); }
         .modal.modal-wide { max-width: 860px; width: 94%; max-height: 84vh; overflow-y: auto; }
         .mesh-tree { display: flex; flex-direction: column; align-items: center; gap: 18px; margin-top: 8px; }
-        .mesh-line { width: 2px; height: 22px; background: rgba(255, 255, 255, 0.18); }
+        .mesh-line { width: 2px; height: 22px; background: var(--dl-border-strong); }
         .mesh-row { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; width: 100%; }
         .mesh-node { min-width: 230px; max-width: 300px; flex: 1 1 230px; }
+        .mesh-svg-wrap {
+          width: 100%; overflow: hidden; cursor: grab; touch-action: none;
+          position: relative; border-radius: 12px; border: 1px solid var(--dl-border);
+          background: ${isDark ? "rgba(13, 17, 23, 0.45)" : "rgba(241, 245, 249, 0.7)"};
+        }
+        .mesh-svg-wrap.dragging { cursor: grabbing; }
         .ac-wrap { position: relative; min-width: 290px; flex: 1 1 290px; max-width: 440px; }
         .ac-wrap input { width: 100%; box-sizing: border-box; padding-right: 30px; }
         .ac-clear {
           position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
-          background: transparent; border: none; color: #8b949e; padding: 2px 6px; font-size: 13px;
+          background: transparent; border: none; color: var(--dl-muted); padding: 2px 6px; font-size: 13px;
         }
         .ac-list {
           position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40;
-          background: #161b22; border: 1px solid rgba(255, 255, 255, 0.16);
-          border-radius: 12px; box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
+          background: var(--dl-modal-bg); border: 1px solid var(--dl-border-strong);
+          border-radius: 12px; box-shadow: 0 14px 32px rgba(0, 0, 0, 0.35);
           max-height: 290px; overflow-y: auto;
         }
         .ac-item {
           display: flex; justify-content: space-between; align-items: center; gap: 10px;
-          padding: 9px 12px; cursor: pointer; border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+          padding: 9px 12px; cursor: pointer; border-bottom: 1px solid var(--dl-border);
         }
         .ac-item:last-child { border-bottom: none; }
-        .ac-item:hover, .ac-item.selected { background: rgba(255, 255, 255, 0.09); }
+        .ac-item:hover, .ac-item.selected { background: var(--dl-card-hover); }
         .ac-item.selected { border-left: 3px solid var(--accent); }
         .qual-row {
           display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap;
@@ -1190,14 +1626,14 @@ class DomoLinkBoxPanel extends HTMLElement {
         .qual-badge {
           display: inline-flex; align-items: center; gap: 4px;
           padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
-          border: 1px solid currentColor; background: rgba(255, 255, 255, 0.05);
+          border: 1px solid currentColor; background: var(--dl-card-hover);
         }
         .qual-bar-track {
           display: inline-block; width: 52px; height: 5px; border-radius: 999px;
-          background: rgba(255, 255, 255, 0.1); overflow: hidden; vertical-align: middle;
+          background: var(--dl-border-strong); overflow: hidden; vertical-align: middle;
         }
         .qual-bar-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
-        .qual-hint { font-size: 11px; color: #8b949e; margin-top: 3px; }
+        .qual-hint { font-size: 11px; color: var(--dl-muted); margin-top: 3px; }
         .st-server-bar {
           display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
           justify-content: space-between;
@@ -1206,11 +1642,11 @@ class DomoLinkBoxPanel extends HTMLElement {
         .st-hero {
           display: flex; flex-direction: column; align-items: center; gap: 14px;
           padding: 24px 20px; margin-top: 16px; position: relative; overflow: hidden;
-          background: linear-gradient(145deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.03));
+          background: var(--dl-glass-bg);
           backdrop-filter: blur(22px) saturate(180%);
           -webkit-backdrop-filter: blur(22px) saturate(180%);
-          border: 1px solid rgba(255, 255, 255, 0.20);
-          box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.28), inset 0 -1px 12px rgba(0, 0, 0, 0.25), 0 18px 42px rgba(0, 0, 0, 0.45);
+          border: 1px solid var(--dl-border-strong);
+          box-shadow: var(--dl-shadow);
         }
         .st-glass-badges {
           display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;
@@ -1218,22 +1654,20 @@ class DomoLinkBoxPanel extends HTMLElement {
         .st-glass-badge {
           display: inline-flex; align-items: center; gap: 6px;
           padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 700;
-          background: linear-gradient(135deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.04));
+          background: var(--dl-glass-bg);
           backdrop-filter: blur(12px) saturate(160%);
           -webkit-backdrop-filter: blur(12px) saturate(160%);
-          border: 1px solid rgba(255, 255, 255, 0.18);
-          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
-          color: #f0f6fc;
+          border: 1px solid var(--dl-border-strong);
+          color: var(--dl-text-strong);
         }
         .st-glass-badge-sm {
           display: inline-flex; align-items: center; gap: 3px;
           padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 700; line-height: 1.3;
-          background: linear-gradient(135deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.04));
+          background: var(--dl-glass-bg);
           backdrop-filter: blur(10px) saturate(160%);
           -webkit-backdrop-filter: blur(10px) saturate(160%);
-          border: 1px solid rgba(255, 255, 255, 0.18);
-          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20);
-          color: #f0f6fc; white-space: nowrap;
+          border: 1px solid var(--dl-border-strong);
+          color: var(--dl-text-strong); white-space: nowrap;
         }
         .topbar .status-pill { padding: 2px 7px; font-size: 10px; line-height: 1.3; gap: 4px; white-space: nowrap; }
         .topbar-badges-wrap {
@@ -1261,7 +1695,37 @@ class DomoLinkBoxPanel extends HTMLElement {
         .st-grade-badge {
           display: inline-flex; align-items: center; justify-content: center;
           width: 44px; height: 44px; border-radius: 12px; font-size: 20px; font-weight: 800;
-          border: 2px solid currentColor; background: rgba(255, 255, 255, 0.05);
+          border: 2px solid currentColor; background: var(--dl-card-hover);
+        }
+        .uptime-bar-48 {
+          display: flex; align-items: stretch; gap: 2px; height: 20px; width: 100%;
+        }
+        .uptime-seg {
+          flex: 1 1 0; min-width: 2px; border-radius: 2px;
+          transition: transform 0.12s ease, opacity 0.12s ease;
+          cursor: default;
+        }
+        .uptime-seg:hover { transform: scaleY(1.18); opacity: 0.9; }
+        .ports-strip {
+          display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch;
+        }
+        .port-chip {
+          display: flex; flex-direction: column; align-items: center; justify-content: center;
+          gap: 4px; padding: 10px 12px; border-radius: 12px; min-width: 82px;
+          background: var(--dl-input-bg); border: 1px solid var(--dl-border);
+        }
+        .port-chip.up { border-color: var(--dl-border-strong); }
+        .port-chip.down { opacity: 0.65; }
+        .port-name { font-size: 11px; font-weight: 700; color: var(--dl-text-strong); text-align: center; }
+        .port-speed { font-size: 10px; font-weight: 600; text-align: center; }
+        .diag-result-box {
+          margin-top: 12px; padding: 12px; border-radius: 12px;
+          background: var(--dl-input-bg); border: 1px solid var(--dl-border);
+        }
+        .profile-mac-list {
+          max-height: 190px; overflow-y: auto; border: 1px solid var(--dl-border);
+          border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px;
+          background: var(--dl-input-bg);
         }
       </style>
     `;

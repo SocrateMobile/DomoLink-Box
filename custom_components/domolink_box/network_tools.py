@@ -5,6 +5,8 @@ import asyncio
 from collections.abc import Callable
 import inspect
 import ipaddress
+import re
+import shutil
 import socket
 import statistics
 import time
@@ -585,3 +587,231 @@ async def async_run_ookla_speedtest(
         server_distance_km=selected.distance_km if selected else None,
         bufferbloat_grade=grade,
     )
+
+
+_RFC1123_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_FORBIDDEN_DIAG_CHARS = set(";|&$<>(){}[]!#*?\\'\"\t\r\n ")
+_DEFAULT_SCAN_PORTS = [22, 53, 80, 443, 445, 554, 8000, 8080, 8443]
+_PING_RTT_RE = re.compile(r"time[=<]\s*([\d.]+)\s*ms", re.IGNORECASE)
+_PING_LOSS_RE = re.compile(r"([\d.]+)%\s*packet loss", re.IGNORECASE)
+
+
+def _validate_diag_target(target: str) -> str:
+    """Validate and sanitize a diagnostic target (IPv4, IPv6, or RFC-1123 hostname)."""
+    clean = (target or "").strip()
+    if not clean or len(clean) > 253 or clean.startswith("-"):
+        raise ValueError(f"Invalid diagnostic target: {target!r}")
+    if any(ch in _FORBIDDEN_DIAG_CHARS for ch in clean):
+        raise ValueError(f"Invalid diagnostic target: {target!r}")
+    try:
+        ipaddress.ip_address(clean)
+        return clean
+    except ValueError:
+        pass
+
+    host_check = clean.rstrip(".")
+    if not host_check:
+        raise ValueError(f"Invalid diagnostic target: {target!r}")
+    labels = host_check.split(".")
+    if not all(_RFC1123_LABEL_RE.match(lbl) for lbl in labels):
+        raise ValueError(f"Invalid diagnostic target: {target!r}")
+    return clean
+
+
+async def async_diag_ping(target: str, count: int = 4) -> dict[str, Any]:
+    """Run an ICMP ping diagnostic against a validated IP or hostname."""
+    clean = _validate_diag_target(target)
+    cnt = max(1, min(10, int(count)))
+    ping_bin = shutil.which("ping")
+    if not ping_bin:
+        return {
+            "ok": False,
+            "target": clean,
+            "count": cnt,
+            "error": "ping_unavailable",
+            "rtts_ms": [],
+        }
+
+    proc = await asyncio.create_subprocess_exec(
+        ping_bin,
+        "-c",
+        str(cnt),
+        clean,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return {
+            "ok": False,
+            "target": clean,
+            "count": cnt,
+            "error": "timeout",
+            "rtts_ms": [],
+        }
+
+    stdout = stdout_b.decode("utf-8", errors="replace")
+    stderr = stderr_b.decode("utf-8", errors="replace")
+    rtts = [round(float(m), 2) for m in _PING_RTT_RE.findall(stdout)]
+    loss_match = _PING_LOSS_RE.search(stdout)
+    packet_loss_pct = float(loss_match.group(1)) if loss_match else (0.0 if rtts else 100.0)
+    return {
+        "ok": proc.returncode == 0 or bool(rtts),
+        "target": clean,
+        "count": cnt,
+        "received": len(rtts),
+        "packet_loss_pct": packet_loss_pct,
+        "min_ms": min(rtts) if rtts else None,
+        "avg_ms": round(sum(rtts) / len(rtts), 2) if rtts else None,
+        "max_ms": max(rtts) if rtts else None,
+        "rtts_ms": rtts,
+        "raw": (stdout or stderr)[:2000],
+    }
+
+
+async def async_diag_dns(hostname: str) -> dict[str, Any]:
+    """Resolve a validated hostname via system DNS and measure lookup latency."""
+    clean = _validate_diag_target(hostname)
+    loop = asyncio.get_running_loop()
+    t0 = time.monotonic()
+    try:
+        infos = await asyncio.wait_for(
+            loop.getaddrinfo(clean, None),
+            timeout=8.0,
+        )
+    except Exception as err:
+        return {
+            "ok": False,
+            "hostname": clean,
+            "addresses": [],
+            "ipv4": [],
+            "ipv6": [],
+            "error": str(err),
+        }
+
+    latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+    ipv4: list[str] = []
+    ipv6: list[str] = []
+    for family, _, _, _, sockaddr in infos:
+        addr = str(sockaddr[0])
+        if family == socket.AF_INET and addr not in ipv4:
+            ipv4.append(addr)
+        elif family == socket.AF_INET6 and addr not in ipv6:
+            ipv6.append(addr)
+
+    addresses = ipv4 + ipv6
+    return {
+        "ok": bool(addresses),
+        "hostname": clean,
+        "addresses": addresses,
+        "ipv4": ipv4,
+        "ipv6": ipv6,
+        "latency_ms": latency_ms,
+    }
+
+
+async def async_diag_port_scan(
+    target: str, ports: list[int] | None = None
+) -> dict[str, Any]:
+    """Probe up to 20 TCP ports on a validated target host."""
+    clean = _validate_diag_target(target)
+    raw_ports = ports if ports is not None else _DEFAULT_SCAN_PORTS
+    valid_ports: list[int] = []
+    for p in raw_ports:
+        try:
+            pi = int(p)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= pi <= 65535 and pi not in valid_ports:
+            valid_ports.append(pi)
+        if len(valid_ports) >= 20:
+            break
+
+    async def _probe_port(port: int) -> dict[str, Any]:
+        t0 = time.monotonic()
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(clean, port),
+                timeout=1.5,
+            )
+            latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+            return {"port": port, "open": True, "latency_ms": latency_ms}
+        except Exception:
+            return {"port": port, "open": False, "latency_ms": None}
+
+    results = await asyncio.gather(*(_probe_port(p) for p in valid_ports))
+    open_ports = [r["port"] for r in results if r["open"]]
+    return {
+        "ok": True,
+        "target": clean,
+        "open_ports": open_ports,
+        "results": list(results),
+    }
+
+
+async def async_diag_traceroute(target: str, max_hops: int = 12) -> dict[str, Any]:
+    """Run traceroute against a validated target with graceful fallback if unavailable."""
+    clean = _validate_diag_target(target)
+    hops_limit = max(1, min(30, int(max_hops)))
+    tr_bin = shutil.which("traceroute")
+    if not tr_bin:
+        return {
+            "ok": False,
+            "target": clean,
+            "available": False,
+            "error": "traceroute_unavailable",
+            "hops": [],
+        }
+
+    proc = await asyncio.create_subprocess_exec(
+        tr_bin,
+        "-m",
+        str(hops_limit),
+        "-w",
+        "2",
+        "-n",
+        clean,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=25.0)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return {
+            "ok": False,
+            "target": clean,
+            "available": True,
+            "error": "timeout",
+            "hops": [],
+        }
+
+    stdout = stdout_b.decode("utf-8", errors="replace")
+    stderr = stderr_b.decode("utf-8", errors="replace")
+    hops: list[dict[str, Any]] = []
+    for line in stdout.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.lower().startswith("traceroute"):
+            continue
+        parts = stripped.split(None, 2)
+        if parts and parts[0].isdigit():
+            hop_num = int(parts[0])
+            rest = parts[1:] if len(parts) > 1 else []
+            hops.append({"hop": hop_num, "detail": " ".join(rest)})
+
+    return {
+        "ok": proc.returncode == 0 or bool(hops),
+        "target": clean,
+        "available": True,
+        "hops": hops,
+        "raw": (stdout or stderr)[:3000],
+    }

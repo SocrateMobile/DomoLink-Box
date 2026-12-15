@@ -1,0 +1,83 @@
+blueprint:
+  name: "DomoLink Box — Alerte & validation nouvel appareil LAN"
+  description: >
+    Envoie une notification mobile actionnable lorsqu'un nouvel équipement inconnu
+    apparaît sur le réseau local, avec boutons Approuver ou Bloquer.
+  domain: automation
+  input:
+    notify_device:
+      name: "Appareil mobile à notifier"
+      description: "Téléphone/tablette avec l'application Home Assistant Companion"
+      selector:
+        device:
+          integration: mobile_app
+    entry_id:
+      name: "ID d'entrée DomoLink Box (optionnel)"
+      default: ""
+      selector:
+        text:
+
+mode: queued
+max: 10
+
+trigger:
+  - platform: event
+    event_type: domolink_box_new_device
+
+variables:
+  mac: "{{ trigger.event.data.mac }}"
+  hostname: "{{ trigger.event.data.hostname | default('Appareil inconnu') }}"
+  ip: "{{ trigger.event.data.ipv4 | default('—') }}"
+  ev_entry_id: "{{ trigger.event.data.entry_id }}"
+  action_ack: "{{ 'DOMOLINK_ACK_' ~ mac }}"
+  action_block: "{{ 'DOMOLINK_BLOCK_' ~ mac }}"
+
+condition:
+  - condition: template
+    value_template: >
+      {% set target = !input entry_id %}
+      {{ target == '' or target == ev_entry_id }}
+
+action:
+  - domain: mobile_app
+    type: notify
+    device_id: !input notify_device
+    title: "Nouvel appareil détecté sur le réseau"
+    message: "{{ hostname }} ({{ mac }} • {{ ip }})"
+    data:
+      actions:
+        - action: "{{ action_ack }}"
+          title: "✓ Approuver"
+        - action: "{{ action_block }}"
+          title: "⛔ Bloquer"
+          destructive: true
+  - wait_for_trigger:
+      - platform: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: "{{ action_ack }}"
+      - platform: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: "{{ action_block }}"
+    timeout:
+      hours: 12
+    continue_on_timeout: false
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ wait.trigger.event.data.action == action_ack }}"
+        sequence:
+          - service: domolink_box.ack_device
+            data:
+              entry_id: "{{ ev_entry_id }}"
+              mac: "{{ mac }}"
+      - conditions:
+          - condition: template
+            value_template: "{{ wait.trigger.event.data.action == action_block }}"
+        sequence:
+          - service: domolink_box.set_host_block
+            data:
+              entry_id: "{{ ev_entry_id }}"
+              mac: "{{ mac }}"
+              blocked: true
