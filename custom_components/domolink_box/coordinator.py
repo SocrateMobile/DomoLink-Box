@@ -20,6 +20,9 @@ from .const import (
     CONF_HOST,
     CONF_MODEL_NAME,
     CONF_OPERATOR,
+    CONF_REBOOT_SCHEDULE_DAY,
+    CONF_REBOOT_SCHEDULE_ENABLED,
+    CONF_REBOOT_SCHEDULE_TIME,
     CONF_SCAN_INTERVAL,
     CONF_SERIAL,
     CONF_SHOW_SIDEBAR_PANEL,
@@ -33,6 +36,9 @@ from .const import (
     CONF_WIFI_SCHEDULE_TARGET,
     DEFAULT_ENABLE_SUBDEVICES,
     DEFAULT_ENABLE_TRACKERS,
+    DEFAULT_REBOOT_SCHEDULE_DAY,
+    DEFAULT_REBOOT_SCHEDULE_ENABLED,
+    DEFAULT_REBOOT_SCHEDULE_TIME,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_SHOW_SIDEBAR_PANEL,
     DEFAULT_SPEEDTEST_ALERT_MIN_DL_MBPS,
@@ -105,6 +111,7 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         self._last_profile_quiet: dict[str, bool] = {}
         self._store_hydrated: bool = False
         self._last_scheduled_speedtest_date: str | None = None
+        self._last_scheduled_reboot_date: str | None = None
         self._prev_wan_connected: bool | None = None
         self._outage_started_at: float | None = None
         self._prev_wan_ipv4: str | None = None
@@ -366,6 +373,39 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                     ),
                 }
 
+    def get_schedules_config(self) -> dict[str, Any]:
+        """Return current Speedtest, Wi-Fi, and Reboot schedule settings."""
+        opts = self.entry.options or {}
+        return {
+            "speedtest_enabled": bool(
+                opts.get(CONF_SPEEDTEST_SCHEDULE_ENABLED, DEFAULT_SPEEDTEST_SCHEDULE_ENABLED)
+            ),
+            "speedtest_time": str(
+                opts.get(CONF_SPEEDTEST_SCHEDULE_TIME, DEFAULT_SPEEDTEST_SCHEDULE_TIME)
+            ),
+            "wifi_enabled": bool(
+                opts.get(CONF_WIFI_SCHEDULE_ENABLED, DEFAULT_WIFI_SCHEDULE_ENABLED)
+            ),
+            "wifi_target": str(
+                opts.get(CONF_WIFI_SCHEDULE_TARGET, DEFAULT_WIFI_SCHEDULE_TARGET)
+            ),
+            "wifi_off_time": str(
+                opts.get(CONF_WIFI_SCHEDULE_OFF_TIME, DEFAULT_WIFI_SCHEDULE_OFF_TIME)
+            ),
+            "wifi_on_time": str(
+                opts.get(CONF_WIFI_SCHEDULE_ON_TIME, DEFAULT_WIFI_SCHEDULE_ON_TIME)
+            ),
+            "reboot_enabled": bool(
+                opts.get(CONF_REBOOT_SCHEDULE_ENABLED, DEFAULT_REBOOT_SCHEDULE_ENABLED)
+            ),
+            "reboot_day": str(
+                opts.get(CONF_REBOOT_SCHEDULE_DAY, DEFAULT_REBOOT_SCHEDULE_DAY)
+            ),
+            "reboot_time": str(
+                opts.get(CONF_REBOOT_SCHEDULE_TIME, DEFAULT_REBOOT_SCHEDULE_TIME)
+            ),
+        }
+
     def get_admin_snapshot(self) -> dict[str, Any] | None:
         """Build full admin snapshot dict including speedtest state and history."""
         if self.data is None:
@@ -377,6 +417,7 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             "speedtest_history": [asdict(r) for r in self.speedtest_history],
             "speedtest_servers": [asdict(s) for s in self.speedtest_servers],
             "family_profiles": self.store.get_family_profiles(),
+            "schedules": self.get_schedules_config(),
         }
 
     async def _hydrate_from_store(self) -> None:
@@ -398,6 +439,42 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             self.speedtest_history = loaded_history[-120:]
             if self._last_speedtest is None:
                 self._last_speedtest = self.speedtest_history[-1]
+
+    async def _async_run_scheduled_reboot(self) -> None:
+        """Execute scheduled router reboot safely."""
+        try:
+            await self.driver.async_reboot()
+        except Exception as err:
+            _LOGGER.warning("Scheduled reboot failed on %s: %s", self.operator, err)
+
+    async def _evaluate_reboot_schedule(self, snap: BoxSnapshot) -> None:
+        """Trigger scheduled router reboot if configured and due."""
+        opts = self.entry.options or {}
+        if not bool(
+            opts.get(CONF_REBOOT_SCHEDULE_ENABLED, DEFAULT_REBOOT_SCHEDULE_ENABLED)
+        ):
+            return
+        day_pref = str(
+            opts.get(CONF_REBOOT_SCHEDULE_DAY, DEFAULT_REBOOT_SCHEDULE_DAY)
+        ).strip().lower()
+        sched_time = str(
+            opts.get(CONF_REBOOT_SCHEDULE_TIME, DEFAULT_REBOOT_SCHEDULE_TIME)
+        ).strip()
+        try:
+            hh_s, mm_s = sched_time.split(":", 1)
+            sched_min = int(hh_s) * 60 + int(mm_s)
+        except (ValueError, AttributeError):
+            return
+        now = datetime.now()
+        day_map = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+        if day_pref != "daily" and day_map.get(day_pref) != now.weekday():
+            return
+        today_str = now.strftime("%Y-%m-%d")
+        now_min = now.hour * 60 + now.minute
+        if self._last_scheduled_reboot_date != today_str and 0 <= (now_min - sched_min) < 10:
+            self._last_scheduled_reboot_date = today_str
+            if hasattr(self.hass, "async_create_task"):
+                self.hass.async_create_task(self._async_run_scheduled_reboot())
 
     async def _evaluate_speedtest_schedule(self) -> None:
         """Trigger daily scheduled speedtest if configured and due."""
@@ -701,6 +778,7 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         snap.audit_score, snap.audit_issues = compute_network_audit(snap)
         await self._evaluate_wifi_schedule(snap)
         await self._evaluate_speedtest_schedule()
+        await self._evaluate_reboot_schedule(snap)
         return snap
 
     async def async_ack_device(self, mac: str) -> None:

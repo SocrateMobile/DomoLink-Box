@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "4.0.6"
+VERSION = "4.0.7"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -128,6 +128,9 @@ CONF_ENABLE_WAN_ACCESS_SWITCHES = "enable_wan_access_switches"
 CONF_SPEEDTEST_SCHEDULE_ENABLED = "speedtest_schedule_enabled"
 CONF_SPEEDTEST_SCHEDULE_TIME = "speedtest_schedule_time"
 CONF_SPEEDTEST_ALERT_MIN_DL_MBPS = "speedtest_alert_min_dl_mbps"
+CONF_REBOOT_SCHEDULE_ENABLED = "reboot_schedule_enabled"
+CONF_REBOOT_SCHEDULE_DAY = "reboot_schedule_day"
+CONF_REBOOT_SCHEDULE_TIME = "reboot_schedule_time"
 
 DEFAULT_SCAN_INTERVAL = 30
 MIN_SCAN_INTERVAL = 15
@@ -143,6 +146,9 @@ DEFAULT_WIFI_SCHEDULE_ON_TIME = "07:00"
 DEFAULT_SPEEDTEST_SCHEDULE_ENABLED = False
 DEFAULT_SPEEDTEST_SCHEDULE_TIME = "04:00"
 DEFAULT_SPEEDTEST_ALERT_MIN_DL_MBPS = 0.0
+DEFAULT_REBOOT_SCHEDULE_ENABLED = False
+DEFAULT_REBOOT_SCHEDULE_DAY = "sun"
+DEFAULT_REBOOT_SCHEDULE_TIME = "04:30"
 
 # Freebox App Identity
 FREEBOX_APP_ID = "fr.domolink.box"
@@ -189,6 +195,7 @@ WS_RUN_NETWORK_DIAG = f"{DOMAIN}/run_network_diag"
 WS_SAVE_FAMILY_PROFILE = f"{DOMAIN}/save_family_profile"
 WS_DELETE_FAMILY_PROFILE = f"{DOMAIN}/delete_family_profile"
 WS_SET_FAMILY_PROFILE_BLOCK = f"{DOMAIN}/set_family_profile_block"
+WS_SAVE_SCHEDULES = f"{DOMAIN}/save_schedules"
 
 EVENT_NEW_DEVICE = f"{DOMAIN}_new_device"
 EVENT_WAN_FAILOVER = f"{DOMAIN}_wan_failover"

@@ -14,6 +14,15 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
     CARD_FILE_NAME,
+    CONF_REBOOT_SCHEDULE_DAY,
+    CONF_REBOOT_SCHEDULE_ENABLED,
+    CONF_REBOOT_SCHEDULE_TIME,
+    CONF_SPEEDTEST_SCHEDULE_ENABLED,
+    CONF_SPEEDTEST_SCHEDULE_TIME,
+    CONF_WIFI_SCHEDULE_ENABLED,
+    CONF_WIFI_SCHEDULE_OFF_TIME,
+    CONF_WIFI_SCHEDULE_ON_TIME,
+    CONF_WIFI_SCHEDULE_TARGET,
     DOMAIN,
     FRONTEND_URL_PATH,
     PANEL_FILE_NAME,
@@ -51,6 +60,7 @@ from .const import (
     WS_RUN_NETWORK_DIAG,
     WS_RUN_SPEEDTEST,
     WS_SAVE_FAMILY_PROFILE,
+    WS_SAVE_SCHEDULES,
     WS_SEND_SMS,
     WS_SET_FAMILY_PROFILE_BLOCK,
     WS_SET_HOST_ALIAS,
@@ -901,6 +911,55 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
 
     @websocket_api.websocket_command(
         {
+            vol.Required("type"): WS_SAVE_SCHEDULES,
+            vol.Optional("entry_id"): str,
+            vol.Optional("speedtest_enabled"): bool,
+            vol.Optional("speedtest_time"): str,
+            vol.Optional("wifi_enabled"): bool,
+            vol.Optional("wifi_target"): vol.In(["guest", "primary"]),
+            vol.Optional("wifi_off_time"): str,
+            vol.Optional("wifi_on_time"): str,
+            vol.Optional("reboot_enabled"): bool,
+            vol.Optional("reboot_day"): vol.In(
+                ["daily", "mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+            ),
+            vol.Optional("reboot_time"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_save_schedules(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        coord = coords[0][1]
+        new_opts = dict(coord.entry.options or {})
+        key_map = {
+            "speedtest_enabled": CONF_SPEEDTEST_SCHEDULE_ENABLED,
+            "speedtest_time": CONF_SPEEDTEST_SCHEDULE_TIME,
+            "wifi_enabled": CONF_WIFI_SCHEDULE_ENABLED,
+            "wifi_target": CONF_WIFI_SCHEDULE_TARGET,
+            "wifi_off_time": CONF_WIFI_SCHEDULE_OFF_TIME,
+            "wifi_on_time": CONF_WIFI_SCHEDULE_ON_TIME,
+            "reboot_enabled": CONF_REBOOT_SCHEDULE_ENABLED,
+            "reboot_day": CONF_REBOOT_SCHEDULE_DAY,
+            "reboot_time": CONF_REBOOT_SCHEDULE_TIME,
+        }
+        for msg_key, opt_key in key_map.items():
+            if msg_key in msg:
+                new_opts[opt_key] = msg[msg_key]
+        hass.config_entries.async_update_entry(coord.entry, options=new_opts)
+        if coord.data is not None:
+            coord.async_set_updated_data(coord.data)
+        connection.send_result(msg["id"], {"ok": True, "schedules": coord.get_schedules_config()})
+
+    @websocket_api.websocket_command(
+        {
             vol.Required("type"): WS_DELETE_FAMILY_PROFILE,
             vol.Optional("entry_id"): str,
             vol.Required("profile_id"): str,
@@ -947,6 +1006,55 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
             return
         connection.send_result(msg["id"], {"ok": True, "profile": saved})
 
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SAVE_SCHEDULES,
+            vol.Optional("entry_id"): str,
+            vol.Optional("speedtest_enabled"): bool,
+            vol.Optional("speedtest_time"): str,
+            vol.Optional("wifi_enabled"): bool,
+            vol.Optional("wifi_target"): vol.In(["guest", "primary"]),
+            vol.Optional("wifi_off_time"): str,
+            vol.Optional("wifi_on_time"): str,
+            vol.Optional("reboot_enabled"): bool,
+            vol.Optional("reboot_day"): vol.In(
+                ["daily", "mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+            ),
+            vol.Optional("reboot_time"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_save_schedules(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        coord = coords[0][1]
+        new_opts = dict(coord.entry.options or {})
+        key_map = {
+            "speedtest_enabled": CONF_SPEEDTEST_SCHEDULE_ENABLED,
+            "speedtest_time": CONF_SPEEDTEST_SCHEDULE_TIME,
+            "wifi_enabled": CONF_WIFI_SCHEDULE_ENABLED,
+            "wifi_target": CONF_WIFI_SCHEDULE_TARGET,
+            "wifi_off_time": CONF_WIFI_SCHEDULE_OFF_TIME,
+            "wifi_on_time": CONF_WIFI_SCHEDULE_ON_TIME,
+            "reboot_enabled": CONF_REBOOT_SCHEDULE_ENABLED,
+            "reboot_day": CONF_REBOOT_SCHEDULE_DAY,
+            "reboot_time": CONF_REBOOT_SCHEDULE_TIME,
+        }
+        for msg_key, opt_key in key_map.items():
+            if msg_key in msg:
+                new_opts[opt_key] = msg[msg_key]
+        hass.config_entries.async_update_entry(coord.entry, options=new_opts)
+        if coord.data is not None:
+            coord.async_set_updated_data(coord.data)
+        connection.send_result(msg["id"], {"ok": True, "schedules": coord.get_schedules_config()})
+
     websocket_api.async_register_command(hass, ws_get_snapshot)
     websocket_api.async_register_command(hass, ws_get_card_data)
     websocket_api.async_register_command(hass, ws_set_wifi)
@@ -975,6 +1083,7 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_save_family_profile)
     websocket_api.async_register_command(hass, ws_delete_family_profile)
     websocket_api.async_register_command(hass, ws_set_family_profile_block)
+    websocket_api.async_register_command(hass, ws_save_schedules)
     domain_data["ws_registered"] = True
 
 

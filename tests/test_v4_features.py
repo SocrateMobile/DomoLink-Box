@@ -83,7 +83,7 @@ def test_local_store_wan_uptime_speedtest_presence_and_profiles() -> None:
 
 def test_diag_target_validation_and_tools() -> None:
     """Network diagnostic target validation rejects shell injection and runs DNS/port/ping safely."""
-    assert VERSION == "4.0.6"
+    assert VERSION == "4.0.7"
     assert _validate_diag_target("192.168.1.1") == "192.168.1.1"
     assert _validate_diag_target("one.one.one.one") == "one.one.one.one"
 
@@ -295,3 +295,102 @@ def test_blueprint_yaml_exists_and_valid() -> None:
     assert "domolink_box_new_device" in raw
     assert "domolink_box.ack_device" in raw
     assert "domolink_box.set_host_block" in raw
+
+
+def test_tools_schedules_backend_and_panel_wiring(tmp_path: Path) -> None:
+    """Verify schedules config, reboot scheduler, WS command, and Outils & Famille panel UI."""
+    from datetime import datetime
+    from unittest.mock import AsyncMock, MagicMock
+
+    from custom_components.domolink_box.const import (
+        CONF_REBOOT_SCHEDULE_DAY,
+        CONF_REBOOT_SCHEDULE_ENABLED,
+        CONF_REBOOT_SCHEDULE_TIME,
+        CONF_SPEEDTEST_SCHEDULE_ENABLED,
+        CONF_SPEEDTEST_SCHEDULE_TIME,
+        CONF_WIFI_SCHEDULE_ENABLED,
+        CONF_WIFI_SCHEDULE_OFF_TIME,
+        CONF_WIFI_SCHEDULE_ON_TIME,
+        CONF_WIFI_SCHEDULE_TARGET,
+        WS_SAVE_SCHEDULES,
+    )
+    from custom_components.domolink_box.coordinator import DomoLinkBoxCoordinator
+    from custom_components.domolink_box.models import (
+        BoxCapabilities,
+        BoxDeviceInfo,
+        BoxSnapshot,
+        WanStatus,
+        WifiStatus,
+    )
+
+    now = datetime.now()
+    now_hhmm = now.strftime("%H:%M")
+    entry = MagicMock()
+    entry.entry_id = "entry_sched_1"
+    entry.data = {"operator": "freebox", "host": "192.168.1.254", "serial": "S99"}
+    entry.options = {
+        CONF_SPEEDTEST_SCHEDULE_ENABLED: True,
+        CONF_SPEEDTEST_SCHEDULE_TIME: "03:30",
+        CONF_WIFI_SCHEDULE_ENABLED: True,
+        CONF_WIFI_SCHEDULE_TARGET: "primary",
+        CONF_WIFI_SCHEDULE_OFF_TIME: "23:15",
+        CONF_WIFI_SCHEDULE_ON_TIME: "06:45",
+        CONF_REBOOT_SCHEDULE_ENABLED: True,
+        CONF_REBOOT_SCHEDULE_DAY: "daily",
+        CONF_REBOOT_SCHEDULE_TIME: now_hhmm,
+    }
+    driver = MagicMock()
+    driver.operator = "freebox"
+    driver.use_https = False
+    driver.async_reboot = AsyncMock()
+    hass = MagicMock()
+    hass.config.path = lambda *parts: str(tmp_path.joinpath(*parts))
+    created_coros: list[Any] = []
+    hass.async_create_task = lambda coro: created_coros.append(coro)
+
+    coord = DomoLinkBoxCoordinator(hass, entry, driver)
+    cfg = coord.get_schedules_config()
+    assert cfg["speedtest_enabled"] is True
+    assert cfg["speedtest_time"] == "03:30"
+    assert cfg["wifi_target"] == "primary"
+    assert cfg["reboot_enabled"] is True
+    assert cfg["reboot_day"] == "daily"
+
+    snap = BoxSnapshot(
+        device=BoxDeviceInfo(
+            operator="freebox",
+            model_name="Freebox Pop",
+            firmware_version="4.8",
+            serial_or_uid="S99",
+        ),
+        capabilities=BoxCapabilities(),
+        wan=WanStatus(connected=True, link_type="ftth"),
+        wifi=WifiStatus(enabled=True),
+    )
+    coord.data = snap
+    admin_snap = coord.get_admin_snapshot()
+    assert admin_snap is not None and admin_snap["schedules"] == cfg
+
+    # Reboot scheduler fires once today when due
+    asyncio.run(coord._evaluate_reboot_schedule(snap))
+    assert len(created_coros) == 1
+    asyncio.run(created_coros[0])
+    driver.async_reboot.assert_awaited_once()
+    # Second evaluation same day does not re-trigger
+    asyncio.run(coord._evaluate_reboot_schedule(snap))
+    assert len(created_coros) == 1
+
+    # Panel JS contains Outils & Famille controls and WS command
+    panel_js = (
+        Path(__file__).resolve().parent.parent
+        / "custom_components"
+        / "domolink_box"
+        / "frontend"
+        / "domolink-box-panel.js"
+    ).read_text(encoding="utf-8")
+    assert WS_SAVE_SCHEDULES in panel_js
+    assert "btn-save-schedules" in panel_js
+    assert "chk-sched-speedtest" in panel_js
+    assert "chk-sched-wifi" in panel_js
+    assert "chk-sched-reboot" in panel_js
+

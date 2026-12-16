@@ -2660,10 +2660,76 @@ class DomoLinkBoxPanel extends HTMLElement {
       const profiles = Array.isArray(this._familyProfiles)
         ? this._familyProfiles
         : (Array.isArray(box.family_profiles) ? box.family_profiles : []);
+      const sched = box.schedules || {};
       const diagRes = this._diagResult;
       const multiWan = this._multiWan;
 
       tabContent = `
+        <div class="card" style="margin-bottom:16px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+            <div>
+              <strong>⏰ Planifications automatiques (Speedtest, Wi-Fi, Reboot Box)</strong>
+              <div class="sub">Automatisez le test de débit quotidien, la coupure Wi-Fi nocturne et le redémarrage de votre box.</div>
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;">
+            <div style="padding:12px 14px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);">
+              <label style="display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer;">
+                <input id="chk-sched-speedtest" type="checkbox" ${sched.speedtest_enabled ? "checked" : ""} />
+                <span>⚡ Speedtest quotidien</span>
+              </label>
+              <div class="sub" style="margin-top:4px;">Lance un test de débit automatique chaque jour à l'heure choisie.</div>
+              <div style="display:flex;align-items:center;gap:8px;margin-top:10px;">
+                <span class="sub">Heure :</span>
+                <input id="inp-sched-speedtest-time" type="time" value="${_escapeHtml(sched.speedtest_time || "04:00")}" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 8px;" />
+              </div>
+            </div>
+
+            <div style="padding:12px 14px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);">
+              <label style="display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer;">
+                <input id="chk-sched-wifi" type="checkbox" ${sched.wifi_enabled ? "checked" : ""} ${!caps.supports_wifi_schedule && !caps.supports_guest_wifi ? "disabled" : ""} />
+                <span>🌙 Coupure Wi-Fi (Nuit / Éco)</span>
+              </label>
+              <div class="sub" style="margin-top:4px;">Coupe puis réactive automatiquement le Wi-Fi sur la plage définie.</div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;">
+                <select id="sel-sched-wifi-target" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 8px;">
+                  <option value="guest" ${(sched.wifi_target || "guest") === "guest" ? "selected" : ""}>Wi-Fi Invité</option>
+                  <option value="primary" ${sched.wifi_target === "primary" ? "selected" : ""}>Wi-Fi Principal</option>
+                </select>
+                <input id="inp-sched-wifi-off" type="time" value="${_escapeHtml(sched.wifi_off_time || "23:00")}" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 8px;" />
+                <span class="sub">→</span>
+                <input id="inp-sched-wifi-on" type="time" value="${_escapeHtml(sched.wifi_on_time || "07:00")}" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 8px;" />
+              </div>
+            </div>
+
+            <div style="padding:12px 14px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);">
+              <label style="display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer;">
+                <input id="chk-sched-reboot" type="checkbox" ${sched.reboot_enabled ? "checked" : ""} />
+                <span>🔄 Redémarrage planifié Box</span>
+              </label>
+              <div class="sub" style="margin-top:4px;">Redémarre la box automatiquement au jour et à l'heure choisis.</div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;">
+                <select id="sel-sched-reboot-day" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 8px;">
+                  <option value="daily" ${sched.reboot_day === "daily" ? "selected" : ""}>Tous les jours</option>
+                  <option value="mon" ${sched.reboot_day === "mon" ? "selected" : ""}>Chaque lundi</option>
+                  <option value="tue" ${sched.reboot_day === "tue" ? "selected" : ""}>Chaque mardi</option>
+                  <option value="wed" ${sched.reboot_day === "wed" ? "selected" : ""}>Chaque mercredi</option>
+                  <option value="thu" ${sched.reboot_day === "thu" ? "selected" : ""}>Chaque jeudi</option>
+                  <option value="fri" ${sched.reboot_day === "fri" ? "selected" : ""}>Chaque vendredi</option>
+                  <option value="sat" ${sched.reboot_day === "sat" ? "selected" : ""}>Chaque samedi</option>
+                  <option value="sun" ${(sched.reboot_day || "sun") === "sun" ? "selected" : ""}>Chaque dimanche</option>
+                </select>
+                <input id="inp-sched-reboot-time" type="time" value="${_escapeHtml(sched.reboot_time || "04:30")}" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 8px;" />
+              </div>
+            </div>
+          </div>
+
+          <div style="margin-top:12px;">
+            <button class="primary" id="btn-save-schedules" ${this._busy ? "disabled" : ""}>✓ Enregistrer les planifications</button>
+          </div>
+        </div>
+
         <div class="card" style="margin-bottom:16px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
             <div>
@@ -3294,6 +3360,37 @@ class DomoLinkBoxPanel extends HTMLElement {
             on_time: onEl ? onEl.value : "07:00",
           },
           `Profil « ${name} » enregistré`
+        );
+      };
+    }
+
+    const btnSaveSched = sr.getElementById("btn-save-schedules");
+    if (btnSaveSched) {
+      btnSaveSched.onclick = () => {
+        const stEn = sr.getElementById("chk-sched-speedtest");
+        const stTime = sr.getElementById("inp-sched-speedtest-time");
+        const wfEn = sr.getElementById("chk-sched-wifi");
+        const wfTgt = sr.getElementById("sel-sched-wifi-target");
+        const wfOff = sr.getElementById("inp-sched-wifi-off");
+        const wfOn = sr.getElementById("inp-sched-wifi-on");
+        const rbEn = sr.getElementById("chk-sched-reboot");
+        const rbDay = sr.getElementById("sel-sched-reboot-day");
+        const rbTime = sr.getElementById("inp-sched-reboot-time");
+        this._callAdminWs(
+          {
+            type: "domolink_box/save_schedules",
+            entry_id: box.entry_id,
+            speedtest_enabled: Boolean(stEn && stEn.checked),
+            speedtest_time: (stTime && stTime.value) || "04:00",
+            wifi_enabled: Boolean(wfEn && wfEn.checked),
+            wifi_target: (wfTgt && wfTgt.value) || "guest",
+            wifi_off_time: (wfOff && wfOff.value) || "23:00",
+            wifi_on_time: (wfOn && wfOn.value) || "07:00",
+            reboot_enabled: Boolean(rbEn && rbEn.checked),
+            reboot_day: (rbDay && rbDay.value) || "sun",
+            reboot_time: (rbTime && rbTime.value) || "04:30",
+          },
+          "Planifications enregistrées"
         );
       };
     }
