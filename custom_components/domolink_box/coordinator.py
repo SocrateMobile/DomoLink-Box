@@ -50,6 +50,7 @@ from .const import (
     DEFAULT_WIFI_SCHEDULE_TARGET,
     DOMAIN,
     EVENT_NEW_DEVICE,
+    EVENT_SHIELD_STATE,
     EVENT_SIM_QUOTA_WARNING,
     EVENT_SPEEDTEST_DEGRADED,
     EVENT_WAN_FAILOVER,
@@ -112,6 +113,7 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         self._store_hydrated: bool = False
         self._last_scheduled_speedtest_date: str | None = None
         self._last_scheduled_reboot_date: str | None = None
+        self._shield_release_unsub: Any = None
         self._prev_wan_connected: bool | None = None
         self._outage_started_at: float | None = None
         self._prev_wan_ipv4: str | None = None
@@ -418,6 +420,7 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             "speedtest_servers": [asdict(s) for s in self.speedtest_servers],
             "family_profiles": self.store.get_family_profiles(),
             "schedules": self.get_schedules_config(),
+            "shield": self.store.get_shield_snapshot(),
         }
 
     async def _hydrate_from_store(self) -> None:
@@ -439,6 +442,20 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             self.speedtest_history = loaded_history[-120:]
             if self._last_speedtest is None:
                 self._last_speedtest = self.speedtest_history[-1]
+        shield_snap = self.store.get_shield_snapshot()
+        if shield_snap.get("locked") and shield_snap.get("until") and self._shield_release_unsub is None:
+            try:
+                until_dt = datetime.fromisoformat(str(shield_snap["until"]))
+                if until_dt.tzinfo is None:
+                    until_dt = until_dt.replace(tzinfo=timezone.utc)
+                rem_s = (until_dt - datetime.now(timezone.utc)).total_seconds()
+                if rem_s <= 0:
+                    if hasattr(self.hass, "async_create_task"):
+                        self.hass.async_create_task(self.async_shield_release(reason="timer_expired"))
+                else:
+                    self._schedule_shield_release(rem_s)
+            except ValueError:
+                pass
 
     async def _async_run_scheduled_reboot(self) -> None:
         """Execute scheduled router reboot safely."""
@@ -846,3 +863,131 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         saved = await self.store.async_save_family_profile(target)
         await self.async_request_refresh()
         return saved
+
+    def _schedule_shield_release(self, delay_seconds: float) -> None:
+        """Schedule automatic shield release after delay_seconds."""
+        if self._shield_release_unsub is not None:
+            self._shield_release_unsub()
+            self._shield_release_unsub = None
+        try:
+            from homeassistant.helpers.event import async_call_later
+
+            async def _auto_release(_now: Any) -> None:
+                self._shield_release_unsub = None
+                await self.async_shield_release(reason="timer_expired")
+
+            self._shield_release_unsub = async_call_later(
+                self.hass, max(1.0, delay_seconds), _auto_release
+            )
+        except Exception:
+            self._shield_release_unsub = None
+
+    def _fire_shield_event(
+        self,
+        *,
+        locked: bool,
+        reason: str,
+        rule_ids: list[str],
+        until: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        bus = getattr(self.hass, "bus", None)
+        if bus is None:
+            return
+        payload: dict[str, Any] = {
+            "entry_id": self.entry.entry_id,
+            "operator": self.operator,
+            "locked": locked,
+            "reason": reason,
+            "rule_ids": list(rule_ids),
+            "until": until,
+        }
+        if error:
+            payload["error"] = error
+        bus.async_fire(EVENT_SHIELD_STATE, payload)
+
+    async def async_set_nat_rule_enabled(self, rule_id: str, enabled: bool) -> None:
+        """Enable or disable a single NAT rule on the router."""
+        await self.driver.async_set_nat_rule_enabled(rule_id, enabled)
+        await self.async_request_refresh()
+
+    async def async_shield_lockdown(
+        self,
+        *,
+        reason: str = "manual",
+        rule_filter: str = "tagged",
+        duration_minutes: int | None = None,
+    ) -> list[str]:
+        """Disable matching active NAT rules without deleting them and persist state."""
+        await self.store.async_load()
+        cur_snap = self.store.get_shield_snapshot()
+        if cur_snap.get("locked"):
+            return list(cur_snap.get("rule_ids") or [])
+
+        snap = self.data
+        if snap is None:
+            self._fire_shield_event(
+                locked=False, reason=reason, rule_ids=[], error="no_snapshot"
+            )
+            return []
+
+        disabled_ids: list[str] = []
+        for rule in snap.nat_rules:
+            if not rule.enabled:
+                continue
+            if rule_filter == "tagged" and "[shield]" not in rule.comment.lower():
+                continue
+            try:
+                await self.driver.async_set_nat_rule_enabled(rule.id, False)
+                disabled_ids.append(rule.id)
+            except Exception as err:
+                _LOGGER.warning("Shield failed to disable NAT rule %s: %s", rule.id, err)
+                self._fire_shield_event(
+                    locked=False, reason=reason, rule_ids=disabled_ids, error=str(err)
+                )
+                return disabled_ids
+
+        until_iso: str | None = None
+        if duration_minutes and duration_minutes > 0:
+            until_iso = (
+                datetime.now(timezone.utc) + timedelta(minutes=int(duration_minutes))
+            ).isoformat()
+            self._schedule_shield_release(float(duration_minutes) * 60.0)
+
+        await self.store.async_set_shield_snapshot(
+            {
+                "locked": True,
+                "rule_ids": disabled_ids,
+                "reason": reason,
+                "until": until_iso,
+            }
+        )
+        self._fire_shield_event(
+            locked=True, reason=reason, rule_ids=disabled_ids, until=until_iso
+        )
+        await self.async_request_refresh()
+        return disabled_ids
+
+    async def async_shield_release(self, *, reason: str = "manual") -> list[str]:
+        """Re-enable only the NAT rules previously disabled by Shield."""
+        await self.store.async_load()
+        if self._shield_release_unsub is not None:
+            self._shield_release_unsub()
+            self._shield_release_unsub = None
+
+        cur_snap = self.store.get_shield_snapshot()
+        rule_ids = [str(rid) for rid in (cur_snap.get("rule_ids") or [])]
+        reenabled_ids: list[str] = []
+        for rid in rule_ids:
+            try:
+                await self.driver.async_set_nat_rule_enabled(rid, True)
+                reenabled_ids.append(rid)
+            except Exception as err:
+                _LOGGER.warning("Shield failed to re-enable NAT rule %s: %s", rid, err)
+
+        await self.store.async_set_shield_snapshot(
+            {"locked": False, "rule_ids": [], "reason": reason, "until": None}
+        )
+        self._fire_shield_event(locked=False, reason=reason, rule_ids=reenabled_ids)
+        await self.async_request_refresh()
+        return reenabled_ids

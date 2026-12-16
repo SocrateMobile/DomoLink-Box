@@ -2730,6 +2730,54 @@ class DomoLinkBoxPanel extends HTMLElement {
           </div>
         </div>
 
+        ${(() => {
+          const shield = box.shield || {};
+          const exp = box.exposure || {};
+          const natRules = Array.isArray(box.nat_rules) ? box.nat_rules : [];
+          const isLocked = Boolean(shield.locked);
+          return `<div class="card" style="margin-bottom:16px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+              <div>
+                <strong>🛡️ Bouclier &amp; Exposition Réseau</strong>
+                <div class="sub">Verrouillez les redirections NAT sans les supprimer et vérifiez la posture d'exposition de la box.</div>
+              </div>
+              <span class="status-pill ${isLocked ? "ko" : "ok"}">${isLocked ? "🔒 Verrouillé" : "🔓 Normal"}</span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+              ${
+                caps.supports_nat_toggle
+                  ? isLocked
+                    ? `<button class="primary" id="btn-shield-release" ${this._busy ? "disabled" : ""}>🔓 Libérer le bouclier NAT</button>`
+                    : `<button class="danger" id="btn-shield-lock" ${this._busy ? "disabled" : ""}>🔒 Verrouiller NAT ([shield])</button>`
+                  : '<span class="sub">Bascule NAT non supportée sur ce modèle de box.</span>'
+              }
+            </div>
+            ${
+              box.exposure
+                ? `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;font-size:12px;">
+                    <span class="qual-badge">VPN WireGuard : ${exp.vpn_server_wireguard_enabled ? "✓ Actif" : "Inactif"}</span>
+                    <span class="qual-badge">Accès distant Box : ${exp.remote_access_enabled ? `⚠️ Ouvert (${_escapeHtml(String(exp.remote_access_port || ""))})` : "✓ Fermé"}</span>
+                    <span class="qual-badge">UPnP : ${exp.upnp_enabled ? "⚠️ Actif" : "✓ Désactivé"}</span>
+                    <span class="qual-badge">Ports NAT actifs : ${Array.isArray(exp.exposed_ports) && exp.exposed_ports.length ? _escapeHtml(exp.exposed_ports.join(", ")) : "Aucun"}</span>
+                  </div>`
+                : ""
+            }
+            ${
+              natRules.length > 0 && caps.supports_nat_toggle
+                ? `<div style="display:flex;flex-wrap:wrap;gap:8px;">
+                    ${natRules
+                      .map(
+                        (r) => `<button class="btn-nat-toggle ${r.enabled ? "primary" : ""}" data-rid="${_escapeHtml(r.id)}" data-enable="${r.enabled ? "0" : "1"}" ${this._busy ? "disabled" : ""} style="font-size:11px;padding:6px 10px;">
+                          ${r.enabled ? "●" : "○"} ${_escapeHtml(r.comment || r.protocol)} (${_escapeHtml(String(r.wan_port_start))}→${_escapeHtml(String(r.lan_port))})
+                        </button>`
+                      )
+                      .join("")}
+                  </div>`
+                : ""
+            }
+          </div>`;
+        })()}
+
         <div class="card" style="margin-bottom:16px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
             <div>
@@ -3394,6 +3442,35 @@ class DomoLinkBoxPanel extends HTMLElement {
         );
       };
     }
+
+    const btnShieldLock = sr.getElementById("btn-shield-lock");
+    if (btnShieldLock) {
+      btnShieldLock.onclick = () =>
+        this._callAdminWs(
+          { type: "domolink_box/shield_lockdown", entry_id: box.entry_id, reason: "panel", rule_filter: "tagged" },
+          "Bouclier NAT verrouillé"
+        );
+    }
+    const btnShieldRel = sr.getElementById("btn-shield-release");
+    if (btnShieldRel) {
+      btnShieldRel.onclick = () =>
+        this._callAdminWs(
+          { type: "domolink_box/shield_release", entry_id: box.entry_id, reason: "panel" },
+          "Bouclier NAT libéré"
+        );
+    }
+    sr.querySelectorAll(".btn-nat-toggle").forEach((b) => {
+      b.onclick = () =>
+        this._callAdminWs(
+          {
+            type: "domolink_box/set_nat_rule_enabled",
+            entry_id: box.entry_id,
+            rule_id: b.dataset.rid,
+            enabled: b.dataset.enable === "1",
+          },
+          "Règle NAT mise à jour"
+        );
+    });
 
     sr.querySelectorAll(".btn-diag-run").forEach((b) => {
       b.onclick = async () => {

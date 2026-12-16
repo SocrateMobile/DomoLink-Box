@@ -40,6 +40,9 @@ from .const import (
     SERVICE_SET_FAMILY_PROFILE_BLOCK,
     SERVICE_SET_GUEST_WIFI,
     SERVICE_SET_HOST_BLOCK,
+    SERVICE_SET_NAT_RULE_ENABLED,
+    SERVICE_SHIELD_LOCKDOWN,
+    SERVICE_SHIELD_RELEASE,
     SERVICE_WAKE_ON_LAN,
     VERSION,
     WS_ACK_DEVICE,
@@ -67,7 +70,10 @@ from .const import (
     WS_SET_HOST_BLOCK,
     WS_SET_LED,
     WS_SET_MOBILE_DATA,
+    WS_SET_NAT_RULE_ENABLED,
     WS_SET_WIFI,
+    WS_SHIELD_LOCKDOWN,
+    WS_SHIELD_RELEASE,
     WS_WOL,
 )
 from .coordinator import DomoLinkBoxCoordinator
@@ -960,6 +966,80 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
 
     @websocket_api.websocket_command(
         {
+            vol.Required("type"): WS_SHIELD_LOCKDOWN,
+            vol.Optional("entry_id"): str,
+            vol.Optional("reason", default="panel"): str,
+            vol.Optional("rule_filter", default="tagged"): vol.In(["all", "tagged"]),
+            vol.Optional("duration_minutes"): vol.Coerce(int),
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_shield_lockdown(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        disabled = await coords[0][1].async_shield_lockdown(
+            reason=str(msg.get("reason") or "panel"),
+            rule_filter=str(msg.get("rule_filter") or "tagged"),
+            duration_minutes=msg.get("duration_minutes"),
+        )
+        connection.send_result(msg["id"], {"ok": True, "disabled_rule_ids": disabled})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SHIELD_RELEASE,
+            vol.Optional("entry_id"): str,
+            vol.Optional("reason", default="panel"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_shield_release(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        reenabled = await coords[0][1].async_shield_release(
+            reason=str(msg.get("reason") or "panel")
+        )
+        connection.send_result(msg["id"], {"ok": True, "reenabled_rule_ids": reenabled})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SET_NAT_RULE_ENABLED,
+            vol.Optional("entry_id"): str,
+            vol.Required("rule_id"): str,
+            vol.Required("enabled"): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_nat_rule_enabled(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        await coords[0][1].async_set_nat_rule_enabled(
+            str(msg["rule_id"]), bool(msg["enabled"])
+        )
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
             vol.Required("type"): WS_DELETE_FAMILY_PROFILE,
             vol.Optional("entry_id"): str,
             vol.Required("profile_id"): str,
@@ -1055,6 +1135,80 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
             coord.async_set_updated_data(coord.data)
         connection.send_result(msg["id"], {"ok": True, "schedules": coord.get_schedules_config()})
 
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SHIELD_LOCKDOWN,
+            vol.Optional("entry_id"): str,
+            vol.Optional("reason", default="panel"): str,
+            vol.Optional("rule_filter", default="tagged"): vol.In(["all", "tagged"]),
+            vol.Optional("duration_minutes"): vol.Coerce(int),
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_shield_lockdown(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        disabled = await coords[0][1].async_shield_lockdown(
+            reason=str(msg.get("reason") or "panel"),
+            rule_filter=str(msg.get("rule_filter") or "tagged"),
+            duration_minutes=msg.get("duration_minutes"),
+        )
+        connection.send_result(msg["id"], {"ok": True, "disabled_rule_ids": disabled})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SHIELD_RELEASE,
+            vol.Optional("entry_id"): str,
+            vol.Optional("reason", default="panel"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_shield_release(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        reenabled = await coords[0][1].async_shield_release(
+            reason=str(msg.get("reason") or "panel")
+        )
+        connection.send_result(msg["id"], {"ok": True, "reenabled_rule_ids": reenabled})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SET_NAT_RULE_ENABLED,
+            vol.Optional("entry_id"): str,
+            vol.Required("rule_id"): str,
+            vol.Required("enabled"): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_nat_rule_enabled(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        await coords[0][1].async_set_nat_rule_enabled(
+            str(msg["rule_id"]), bool(msg["enabled"])
+        )
+        connection.send_result(msg["id"], {"ok": True})
+
     websocket_api.async_register_command(hass, ws_get_snapshot)
     websocket_api.async_register_command(hass, ws_get_card_data)
     websocket_api.async_register_command(hass, ws_set_wifi)
@@ -1084,6 +1238,9 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_delete_family_profile)
     websocket_api.async_register_command(hass, ws_set_family_profile_block)
     websocket_api.async_register_command(hass, ws_save_schedules)
+    websocket_api.async_register_command(hass, ws_shield_lockdown)
+    websocket_api.async_register_command(hass, ws_shield_release)
+    websocket_api.async_register_command(hass, ws_set_nat_rule_enabled)
     domain_data["ws_registered"] = True
 
 
@@ -1179,6 +1336,35 @@ def _register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(DOMAIN, SERVICE_ACK_DEVICE, handle_ack_device)
     hass.services.async_register(
         DOMAIN, SERVICE_SET_FAMILY_PROFILE_BLOCK, handle_set_family_profile_block
+    )
+
+    async def handle_shield_lockdown(call: ServiceCall) -> None:
+        reason = str(call.data.get("reason") or "service")
+        rule_filter = str(call.data.get("rule_filter") or "tagged")
+        duration = call.data.get("duration_minutes")
+        dur_int = int(duration) if duration is not None else None
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.async_shield_lockdown(
+                reason=reason, rule_filter=rule_filter, duration_minutes=dur_int
+            )
+
+    async def handle_shield_release(call: ServiceCall) -> None:
+        reason = str(call.data.get("reason") or "service")
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.async_shield_release(reason=reason)
+
+    async def handle_set_nat_rule_enabled(call: ServiceCall) -> None:
+        rule_id = str(call.data.get("rule_id") or "")
+        enabled = bool(call.data.get("enabled", True))
+        if not rule_id:
+            return
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.async_set_nat_rule_enabled(rule_id, enabled)
+
+    hass.services.async_register(DOMAIN, SERVICE_SHIELD_LOCKDOWN, handle_shield_lockdown)
+    hass.services.async_register(DOMAIN, SERVICE_SHIELD_RELEASE, handle_shield_release)
+    hass.services.async_register(
+        DOMAIN, SERVICE_SET_NAT_RULE_ENABLED, handle_set_nat_rule_enabled
     )
     domain_data["services_registered"] = True
 

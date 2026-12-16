@@ -19,6 +19,7 @@ from ..const import (
 from ..models import (
     BoxCapabilities,
     BoxDeviceInfo,
+    BoxExposure,
     BoxSnapshot,
     CallDirection,
     CallEntry,
@@ -394,6 +395,8 @@ class FreeboxDriver(BaseBoxDriver):
             ddns_dyndns,
             switch_raw,
             phone_raw,
+            vpn_wg_raw,
+            upnp_raw,
         ) = await asyncio.gather(
             self._raw_request("GET", "connection/"),
             self._raw_request("GET", "system/"),
@@ -418,6 +421,8 @@ class FreeboxDriver(BaseBoxDriver):
             self._optional_get("ddns/dyndns/"),
             self._optional_get("switch/status/"),
             self._optional_get("phone/"),
+            self._optional_get("vpn/wireguard/"),
+            self._optional_get("upnp/igd/config/"),
         )
 
         conn = conn_resp.get("result") or {}
@@ -992,6 +997,8 @@ class FreeboxDriver(BaseBoxDriver):
             supports_storage=bool(disks),
             supports_host_rename_native=True,
             supports_clear_calls=isinstance(call_logs, list),
+            supports_nat_toggle=isinstance(nat_raw, list),
+            supports_exposure_audit=True,
         )
 
         physical_ports: list[PhysicalPort] = []
@@ -1076,6 +1083,8 @@ class FreeboxDriver(BaseBoxDriver):
                 )
             )
 
+        exposure = self._build_exposure(conn_cfg, vpn_wg_raw, upnp_raw, nat_rules)
+
         return BoxSnapshot(
             device=device,
             capabilities=capabilities,
@@ -1090,6 +1099,48 @@ class FreeboxDriver(BaseBoxDriver):
             dhcp_leases=dhcp_leases,
             disks=disks,
             physical_ports=physical_ports,
+            exposure=exposure,
+        )
+
+    @staticmethod
+    def _build_exposure(
+        conn_cfg: Any,
+        vpn_wg_raw: Any,
+        upnp_raw: Any,
+        nat_rules: list[PortForwardRule],
+    ) -> BoxExposure:
+        """Build WAN exposure posture from Freebox configuration endpoints."""
+        cfg = conn_cfg if isinstance(conn_cfg, dict) else {}
+        wg = vpn_wg_raw if isinstance(vpn_wg_raw, dict) else {}
+        upnp = upnp_raw if isinstance(upnp_raw, dict) else {}
+        remote_port = safe_int(cfg.get("remote_access_port"), 0) or None
+        exposed_ports = sorted(
+            {r.wan_port_start for r in nat_rules if r.enabled and r.wan_port_start > 0}
+        )
+        return BoxExposure(
+            remote_access_enabled=(
+                bool(cfg.get("remote_access"))
+                if "remote_access" in cfg
+                else None
+            ),
+            remote_access_port=remote_port,
+            vpn_server_wireguard_enabled=(
+                bool(wg.get("enabled"))
+                if "enabled" in wg
+                else None
+            ),
+            vpn_server_openvpn_enabled=None,
+            ping_wan_enabled=(
+                bool(cfg.get("ping"))
+                if "ping" in cfg
+                else None
+            ),
+            upnp_enabled=(
+                bool(upnp.get("enabled"))
+                if "enabled" in upnp
+                else None
+            ),
+            exposed_ports=exposed_ports,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
@@ -1258,6 +1309,40 @@ class FreeboxDriver(BaseBoxDriver):
     async def async_delete_nat_rule(self, rule_id: str) -> None:
         """Delete a NAT port forwarding rule on Freebox OS."""
         await self._raw_request("DELETE", f"fw/redir/{rule_id}")
+
+    async def async_set_nat_rule_enabled(self, rule_id: str, enabled: bool) -> None:
+        """Enable or disable a NAT port forwarding rule on Freebox OS."""
+        await self._raw_request(
+            "PUT",
+            f"fw/redir/{rule_id}",
+            json_body={"enabled": bool(enabled)},
+        )
+
+    async def async_fetch_exposure(self) -> BoxExposure | None:
+        """Fetch WAN exposure posture on demand."""
+        conn_cfg, vpn_wg_raw, upnp_raw, nat_raw = await asyncio.gather(
+            self._optional_get("connection/config/"),
+            self._optional_get("vpn/wireguard/"),
+            self._optional_get("upnp/igd/config/"),
+            self._optional_get("fw/redir/"),
+        )
+        rules: list[PortForwardRule] = []
+        if isinstance(nat_raw, list):
+            for nr in nat_raw:
+                if isinstance(nr, dict) and nr.get("id") is not None:
+                    rules.append(
+                        PortForwardRule(
+                            id=str(nr["id"]),
+                            comment=str(nr.get("comment") or ""),
+                            protocol=str(nr.get("ip_proto") or "tcp").upper(),
+                            wan_port_start=safe_int(nr.get("wan_port_start"), 0),
+                            wan_port_end=safe_int(nr.get("wan_port_end"), 0),
+                            lan_ip=str(nr.get("lan_ip") or ""),
+                            lan_port=safe_int(nr.get("lan_port"), 0),
+                            enabled=bool(nr.get("enabled", True)),
+                        )
+                    )
+        return self._build_exposure(conn_cfg, vpn_wg_raw, upnp_raw, rules)
 
     async def async_clear_calls(self) -> None:
         """Clear the Freebox call log."""

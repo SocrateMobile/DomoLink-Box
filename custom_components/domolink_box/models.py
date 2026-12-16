@@ -98,6 +98,8 @@ class BoxCapabilities:
     supports_sms_send: bool = False
     supports_mobile_data_toggle: bool = False
     supports_band_info: bool = False
+    supports_nat_toggle: bool = False
+    supports_exposure_audit: bool = False
 
 
 @dataclass(slots=True)
@@ -251,6 +253,19 @@ class LineDiagnostics:
     dsl_noise_up_db: float | None = None
     dsl_attn_down_db: float | None = None
     dsl_attn_up_db: float | None = None
+
+
+@dataclass(slots=True)
+class BoxExposure:
+    """Router WAN exposure & remote access posture (admin-only)."""
+
+    remote_access_enabled: bool | None = None
+    remote_access_port: int | None = None
+    vpn_server_wireguard_enabled: bool | None = None
+    vpn_server_openvpn_enabled: bool | None = None
+    ping_wan_enabled: bool | None = None
+    upnp_enabled: bool | None = None
+    exposed_ports: list[int] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -479,6 +494,7 @@ class BoxSnapshot:
     last_speedtest: SpeedTestResult | None = None
     physical_ports: list[PhysicalPort] = field(default_factory=list)
     wan_uptime: WanUptimeSummary | None = None
+    exposure: BoxExposure | None = None
     last_update_utc: str = field(default_factory=utc_now_iso)
 
     @property
@@ -596,6 +612,7 @@ class BoxSnapshot:
                 "nat_rules_count": len(self.nat_rules),
                 "dhcp_leases_count": len(self.dhcp_leases),
             },
+            "exposure": asdict(self.exposure) if self.exposure is not None else None,
             "line_diag": {
                 "sfp_rx_power_dbm": self.line_diag.sfp_rx_power_dbm,
                 "dsl_noise_down_db": self.line_diag.dsl_noise_down_db,

@@ -49,6 +49,7 @@ class DomoLinkBoxLocalStore:
             "speedtest_history": [],
             "host_presence": {},
             "family_profiles": {},
+            "shield_snapshot": {"locked": False, "rule_ids": [], "reason": "", "until": None},
         }
         try:
             from homeassistant.helpers.storage import Store
@@ -106,6 +107,14 @@ class DomoLinkBoxLocalStore:
                     str(k): dict(v)
                     for k, v in profiles.items()
                     if isinstance(v, dict)
+                }
+            shield_snap = loaded.get("shield_snapshot")
+            if isinstance(shield_snap, dict):
+                self.data["shield_snapshot"] = {
+                    "locked": bool(shield_snap.get("locked", False)),
+                    "rule_ids": [str(x) for x in (shield_snap.get("rule_ids") or [])],
+                    "reason": str(shield_snap.get("reason") or ""),
+                    "until": shield_snap.get("until"),
                 }
 
     async def async_save(self) -> None:
@@ -379,3 +388,26 @@ class DomoLinkBoxLocalStore:
     def get_family_profiles(self) -> list[dict[str, Any]]:
         """Return all persisted family profiles."""
         return [dict(p) for p in self.data.get("family_profiles", {}).values()]
+
+    def get_shield_snapshot(self) -> dict[str, Any]:
+        """Return persisted shield lockdown state and disabled NAT rule IDs."""
+        snap = self.data.get("shield_snapshot")
+        if not isinstance(snap, dict):
+            return {"locked": False, "rule_ids": [], "reason": "", "until": None}
+        return {
+            "locked": bool(snap.get("locked", False)),
+            "rule_ids": list(snap.get("rule_ids") or []),
+            "reason": str(snap.get("reason") or ""),
+            "until": snap.get("until"),
+        }
+
+    async def async_set_shield_snapshot(self, snapshot: dict[str, Any]) -> None:
+        """Persist shield lockdown state."""
+        await self.async_load()
+        self.data["shield_snapshot"] = {
+            "locked": bool(snapshot.get("locked", False)),
+            "rule_ids": [str(x) for x in (snapshot.get("rule_ids") or [])],
+            "reason": str(snapshot.get("reason") or ""),
+            "until": snapshot.get("until"),
+        }
+        await self.async_save()

@@ -193,3 +193,75 @@ set_family_profile_block:
       required: false
       selector:
         text:
+
+shield_lockdown:
+  name: Verrouiller les redirections NAT (Bouclier)
+  description: Désactive temporairement les redirections de ports actives sans les supprimer.
+  fields:
+    reason:
+      name: Raison
+      description: Motif du verrouillage.
+      required: false
+      default: "manual"
+      selector:
+        text:
+    rule_filter:
+      name: Filtre des règles
+      description: "tagged (commentaire contenant [shield]) ou all."
+      required: false
+      default: "tagged"
+      selector:
+        select:
+          options:
+            - "tagged"
+            - "all"
+    duration_minutes:
+      name: Durée (minutes)
+      description: Durée avant réouverture automatique (vide = manuel).
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 1440
+    entry_id:
+      name: Entrée de configuration
+      required: false
+      selector:
+        text:
+
+shield_release:
+  name: Libérer le verrouillage NAT (Bouclier)
+  description: Réactive uniquement les règles NAT désactivées par le bouclier.
+  fields:
+    reason:
+      name: Raison
+      required: false
+      default: "manual"
+      selector:
+        text:
+    entry_id:
+      name: Entrée de configuration
+      required: false
+      selector:
+        text:
+
+set_nat_rule_enabled:
+  name: Activer / Désactiver une règle NAT
+  description: Active ou désactive une règle de redirection de port sans la supprimer.
+  fields:
+    rule_id:
+      name: ID de la règle NAT
+      required: true
+      selector:
+        text:
+    enabled:
+      name: Activée
+      required: true
+      default: true
+      selector:
+        boolean:
+    entry_id:
+      name: Entrée de configuration
+      required: false
+      selector:
+        text:

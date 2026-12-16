@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "4.0.7"
+VERSION = "4.1.0"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -167,6 +167,9 @@ SERVICE_RUN_SPEEDTEST = "run_speedtest"
 SERVICE_SEND_SMS = "send_sms"
 SERVICE_ACK_DEVICE = "ack_device"
 SERVICE_SET_FAMILY_PROFILE_BLOCK = "set_family_profile_block"
+SERVICE_SHIELD_LOCKDOWN = "shield_lockdown"
+SERVICE_SHIELD_RELEASE = "shield_release"
+SERVICE_SET_NAT_RULE_ENABLED = "set_nat_rule_enabled"
 
 # WebSocket Commands
 WS_GET_SNAPSHOT = f"{DOMAIN}/get_snapshot"
@@ -196,11 +199,15 @@ WS_SAVE_FAMILY_PROFILE = f"{DOMAIN}/save_family_profile"
 WS_DELETE_FAMILY_PROFILE = f"{DOMAIN}/delete_family_profile"
 WS_SET_FAMILY_PROFILE_BLOCK = f"{DOMAIN}/set_family_profile_block"
 WS_SAVE_SCHEDULES = f"{DOMAIN}/save_schedules"
+WS_SHIELD_LOCKDOWN = f"{DOMAIN}/shield_lockdown"
+WS_SHIELD_RELEASE = f"{DOMAIN}/shield_release"
+WS_SET_NAT_RULE_ENABLED = f"{DOMAIN}/set_nat_rule_enabled"
 
 EVENT_NEW_DEVICE = f"{DOMAIN}_new_device"
 EVENT_WAN_FAILOVER = f"{DOMAIN}_wan_failover"
 EVENT_SIM_QUOTA_WARNING = f"{DOMAIN}_sim_quota_warning"
 EVENT_SPEEDTEST_DEGRADED = f"{DOMAIN}_speedtest_degraded"
+EVENT_SHIELD_STATE = f"{DOMAIN}_shield_state"
 
 # Diagnostics Redaction Keys
 TO_REDACT: set[str] = {

@@ -19,7 +19,7 @@ from .const import (
 )
 from .coordinator import DomoLinkBoxCoordinator
 from .drivers import BaseBoxDriver
-from .models import BoxSnapshot, LanHost
+from .models import BoxSnapshot, LanHost, PortForwardRule
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -165,6 +165,64 @@ class DomoLinkBoxHostWanSwitch(
         await self.coordinator.async_request_refresh()
 
 
+class DomoLinkBoxShieldLockSwitch(
+    CoordinatorEntity[DomoLinkBoxCoordinator], SwitchEntity
+):
+    """Switch controlling Shield NAT lockdown on the router."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: DomoLinkBoxCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.unique_box_id}_shield_lockdown"
+        self._attr_name = "Bouclier : Verrouillage NAT"
+        self._attr_icon = "mdi:shield-lock"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.store.get_shield_snapshot().get("locked", False))
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_shield_lockdown(reason="switch", rule_filter="tagged")
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_shield_release(reason="switch")
+
+
+class DomoLinkBoxNatRuleSwitch(
+    CoordinatorEntity[DomoLinkBoxCoordinator], SwitchEntity
+):
+    """Switch to enable or disable an individual NAT port forwarding rule."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: DomoLinkBoxCoordinator, rule: PortForwardRule) -> None:
+        super().__init__(coordinator)
+        self._rule_id = rule.id
+        self._attr_unique_id = f"{coordinator.unique_box_id}_nat_rule_{rule.id}"
+        label = rule.comment or f"{rule.protocol} {rule.wan_port_start}->{rule.lan_port}"
+        self._attr_name = f"NAT : {label}"
+        self._attr_icon = "mdi:router-network"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def is_on(self) -> bool | None:
+        snap = self.coordinator.data
+        if snap is None:
+            return None
+        rule = next((r for r in snap.nat_rules if r.id == self._rule_id), None)
+        return rule.enabled if rule is not None else None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_nat_rule_enabled(self._rule_id, True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.async_set_nat_rule_enabled(self._rule_id, False)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -179,6 +237,11 @@ async def async_setup_entry(
         if snap is not None and desc.exists_fn(snap)
     ]
     entities.append(DomoLinkBoxSidebarSwitch(coord))
+    if snap is not None and snap.capabilities.supports_nat_toggle:
+        entities.append(DomoLinkBoxShieldLockSwitch(coord))
+        for rule in snap.nat_rules:
+            if rule.id:
+                entities.append(DomoLinkBoxNatRuleSwitch(coord, rule))
     async_add_entities(entities)
 
     wan_switches_enabled = bool(

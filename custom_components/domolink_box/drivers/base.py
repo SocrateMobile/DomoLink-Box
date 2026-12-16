@@ -8,7 +8,7 @@ from typing import Any
 
 import aiohttp
 
-from ..models import BoxSnapshot, OperatorType, RemoteCommand, TvPlayer, WifiRepeater
+from ..models import BoxExposure, BoxSnapshot, OperatorType, RemoteCommand, TvPlayer, WifiRepeater
 from ..network_tools import async_send_wol
 
 
@@ -232,6 +232,16 @@ class BaseBoxDriver(ABC):
         raise BoxUnsupportedActionError(
             f"NAT rule deletion is not supported on {self.operator}"
         )
+
+    async def async_set_nat_rule_enabled(self, rule_id: str, enabled: bool) -> None:
+        """Enable or disable a NAT port forwarding rule without deleting it."""
+        raise BoxUnsupportedActionError(
+            f"NAT rule toggle is not supported on {self.operator}"
+        )
+
+    async def async_fetch_exposure(self) -> BoxExposure | None:
+        """Fetch router WAN exposure posture (VPN, remote access, UPnP)."""
+        return None
 
     async def async_ring_phone(self) -> None:
         """Ring the DECT / landline phone (when supported)."""
