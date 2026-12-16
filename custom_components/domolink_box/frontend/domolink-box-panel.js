@@ -989,9 +989,18 @@ function _renderDiagResult(res) {
   `;
 }
 
-function _renderStarTopology(dev, wan, wifi, repeaters, hosts, theme, showAll, meshFilter, zoom, pan) {
+function _normBandKey(raw) {
+  const s = String(raw || "").toLowerCase();
+  if (s.includes("6")) return "6";
+  if (s.includes("5")) return "5";
+  if (s.includes("2")) return "2.4";
+  return s.trim();
+}
+
+function _renderStarTopology(dev, wan, wifi, repeaters, hosts, theme, showAll, meshFilter, zoom, pan, bandFilters) {
   const repList = Array.isArray(repeaters) ? repeaters : [];
   const hostList = Array.isArray(hosts) ? hosts : [];
+  const activeBands = Array.isArray(bandFilters) ? bandFilters : [];
   const W = 980;
   const H = 660;
   const CX = 490;
@@ -1002,6 +1011,11 @@ function _renderStarTopology(dev, wan, wifi, repeaters, hosts, theme, showAll, m
 
   const filterHost = (h) => {
     if (!h.active) return false;
+    if (activeBands.length > 0) {
+      if (h.connection_type !== "wifi") return false;
+      const hb = _normBandKey(h.wifi_band);
+      if (!activeBands.includes(hb)) return false;
+    }
     if (meshFilter === "wifi") return h.connection_type === "wifi";
     if (meshFilter === "weak") {
       const rssi = h.rssi_dbm ?? h.wifi_signal_dbm;
@@ -1103,7 +1117,7 @@ function _renderStarTopology(dev, wan, wifi, repeaters, hosts, theme, showAll, m
     const repW = rep.channel_width_mhz || rep.bandwidth_mhz || (Array.isArray(rep.radios) && rep.radios[0] && (rep.radios[0].width_mhz || rep.radios[0].channel_width));
     const repRadioBadge = repCh ? `CH ${repCh}${repW ? ` • ${repW} MHz` : ""}` : "";
     nodes.push(
-      `<g class="rep-card-click" data-rep-id="${_escapeHtml(rep.id)}" data-rep-name="${_escapeHtml(rep.name)}" data-rep-model="${_escapeHtml(rep.model)}" style="cursor:pointer;">
+      `<g class="rep-card-click mesh-node-rep" data-rep-id="${_escapeHtml(rep.id)}" data-rep-name="${_escapeHtml(rep.name)}" data-rep-model="${_escapeHtml(rep.model)}" style="cursor:pointer;">
         <title>${_escapeHtml(rep.name)} (${repHosts.length} appareils) — Cliquer pour ouvrir</title>
         <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="31" fill="var(--dl-modal-bg)" stroke="${backColor}" stroke-width="2.4"/>
         <text x="${x.toFixed(1)}" y="${(y - 3).toFixed(1)}" text-anchor="middle" fill="var(--dl-text-strong)" font-size="11" font-weight="700">${_escapeHtml(_shortLabel(rep.name, 11))}</text>
@@ -1116,10 +1130,10 @@ function _renderStarTopology(dev, wan, wifi, repeaters, hosts, theme, showAll, m
   // 3. Center Box node
   const gwExtra = gwDevices.length - gwShown.length;
   const centerNode = `
-    <g id="mesh-open-box-modal" style="cursor:pointer;">
+    <g id="mesh-open-box-modal" class="mesh-node-gw" style="cursor:pointer;">
       <title>${_escapeHtml(dev.model_name || theme.label)} — Cliquer pour voir les appareils directs</title>
+      <circle id="mesh-gw-halo" cx="${CX}" cy="${CY}" r="54" fill="none" stroke="${theme.accent}" stroke-opacity="0.25" stroke-width="2"/>
       <circle cx="${CX}" cy="${CY}" r="48" fill="var(--dl-input-bg)" stroke="${theme.accent}" stroke-width="3"/>
-      <circle cx="${CX}" cy="${CY}" r="54" fill="none" stroke="${theme.accent}" stroke-opacity="0.25" stroke-width="2"/>
       <text x="${CX}" y="${CY - 8}" text-anchor="middle" fill="var(--dl-text-strong)" font-size="12" font-weight="700">${_escapeHtml(_shortLabel(dev.model_name || theme.label, 14))}</text>
       <text x="${CX}" y="${CY + 8}" text-anchor="middle" fill="${wan.connected ? "#34d399" : "#f87171"}" font-size="10" font-weight="600">${wan.connected ? "● WAN OK" : "● WAN OFF"}</text>
       <text x="${CX}" y="${CY + 22}" text-anchor="middle" fill="var(--dl-muted)" font-size="10">${gwDevices.length} directs${gwExtra > 0 ? ` (+${gwExtra})` : ""}</text>
@@ -1132,11 +1146,18 @@ function _renderStarTopology(dev, wan, wifi, repeaters, hosts, theme, showAll, m
         ${gwRadios
           .map((rad) => {
             const band = rad.band || rad.freq || "Wi-Fi";
+            const bandKey = _normBandKey(band);
+            const isSel = activeBands.includes(bandKey);
             const ch = rad.channel ?? "—";
             const w = rad.width_mhz ?? rad.channel_width ?? rad.bandwidth_mhz;
-            return `<span class="st-glass-badge-sm" style="border-color:rgba(56,189,248,0.45);"><span style="color:#38bdf8;">📡 ${_escapeHtml(band)}</span> CH ${_escapeHtml(ch)}${w ? ` • ${_escapeHtml(w)} MHz` : ""}</span>`;
+            return `<button type="button" class="st-glass-badge-sm mesh-band-pill ${isSel ? "active" : ""}" data-band="${_escapeHtml(bandKey)}" title="Filtrer par bande ${_escapeHtml(band)}"><span style="color:${isSel ? "#fff" : "#38bdf8"};">📡 ${_escapeHtml(band)}</span> CH ${_escapeHtml(ch)}${w ? ` • ${_escapeHtml(w)} MHz` : ""}</button>`;
           })
           .join("")}
+        ${
+          activeBands.length > 0
+            ? `<button type="button" class="st-glass-badge-sm" id="btn-mesh-band-clear" style="border-color:rgba(248,113,113,0.45);color:#f87171;cursor:pointer;">✕ Réinitialiser (${activeBands.length})</button>`
+            : ""
+        }
       </div>`
     : "";
 
@@ -1178,8 +1199,11 @@ class DomoLinkBoxPanel extends HTMLElement {
     this._hostFilter = "online";
     this._meshShowAll = false;
     this._meshFilter = "all";
+    this._meshBandFilters = [];
     this._meshZoom = 1;
     this._meshPan = { x: 0, y: 0 };
+    this._natOpen = false;
+    this._dhcpOpen = false;
     this._showRebootConfirm = false;
     this._showNatForm = false;
     this._showUptimeModal = false;
@@ -1749,6 +1773,29 @@ class DomoLinkBoxPanel extends HTMLElement {
           background: ${isDark ? "rgba(13, 17, 23, 0.45)" : "rgba(241, 245, 249, 0.7)"};
         }
         .mesh-svg-wrap.dragging { cursor: grabbing; }
+        .mesh-node-gw, .mesh-node-rep, .star-sat {
+          transform-box: fill-box; transform-origin: center;
+          transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), filter 0.24s ease;
+        }
+        .mesh-node-gw:hover { transform: scale(1.18); filter: drop-shadow(0 0 14px var(--accent)); }
+        .mesh-node-rep:hover { transform: scale(1.22); filter: drop-shadow(0 0 12px #38bdf8); }
+        .star-sat:hover { transform: scale(1.28); filter: drop-shadow(0 0 8px #38bdf8); }
+        @keyframes meshPulse {
+          0%, 100% { stroke-opacity: 0.22; transform: scale(1); }
+          50% { stroke-opacity: 0.58; transform: scale(1.07); }
+        }
+        #mesh-gw-halo { transform-box: fill-box; transform-origin: center; animation: meshPulse 2.8s ease-in-out infinite; }
+        .mesh-band-pill { cursor: pointer; transition: all 0.15s ease; }
+        .mesh-band-pill:hover { border-color: #38bdf8; transform: translateY(-1px); }
+        .mesh-band-pill.active {
+          background: linear-gradient(135deg, var(--accent), #0284c7);
+          border-color: #38bdf8; color: #fff; box-shadow: 0 0 12px rgba(56, 189, 248, 0.35);
+        }
+        .acc-head {
+          display: flex; justify-content: space-between; align-items: center; gap: 10px;
+          cursor: pointer; user-select: none;
+        }
+        .acc-chev { font-size: 14px; color: var(--dl-muted); transition: transform 0.18s ease; }
         .ac-wrap { position: relative; min-width: 290px; flex: 1 1 290px; max-width: 440px; }
         .ac-wrap input { width: 100%; box-sizing: border-box; padding-right: 30px; }
         .ac-clear {
@@ -2510,14 +2557,17 @@ class DomoLinkBoxPanel extends HTMLElement {
               <button id="btn-toggle-mesh-all">${this._meshShowAll ? "Vue synthétique" : `Tout afficher (${onlineHosts})`}</button>
             </div>
           </div>
-          ${_renderStarTopology(dev, wan, wifi, repeaters, hosts, theme, this._meshShowAll, this._meshFilter, this._meshZoom, this._meshPan)}
+          ${_renderStarTopology(dev, wan, wifi, repeaters, hosts, theme, this._meshShowAll, this._meshFilter, this._meshZoom, this._meshPan, this._meshBandFilters)}
         </div>
       `;
     } else if (this._activeTab === "network") {
       tabContent = `
         <div class="card" style="margin-bottom:16px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
-            <strong>Redirections de ports (NAT / PAT) (${natRules.length})</strong>
+          <div class="acc-head" id="btn-acc-nat">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="acc-chev">${this._natOpen ? "▾" : "▸"}</span>
+              <strong>Redirections de ports (NAT / PAT) (${natRules.length})</strong>
+            </div>
             ${
               caps.supports_nat_write
                 ? `<button id="btn-toggle-nat-form">${this._showNatForm ? "Annuler" : "+ Ajouter une règle NAT"}</button>`
@@ -2525,72 +2575,85 @@ class DomoLinkBoxPanel extends HTMLElement {
             }
           </div>
           ${
-            this._showNatForm
-              ? `<div style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(255,255,255,0.04);display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-                  <input type="search" id="nat-comment" placeholder="Nom (ex: Home Assistant)" style="min-width:160px;" />
-                  <select id="nat-proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select>
-                  <input type="search" id="nat-wan-port" placeholder="Port WAN" style="width:95px;" />
-                  <input type="search" id="nat-lan-ip" placeholder="IP LAN (ex: 192.168.1.10)" style="min-width:155px;" />
-                  <input type="search" id="nat-lan-port" placeholder="Port LAN" style="width:95px;" />
-                  <button class="primary" id="btn-save-nat-rule">Créer</button>
+            this._natOpen
+              ? `${
+                  this._showNatForm
+                    ? `<div style="margin-top:12px;padding:12px;border-radius:10px;background:rgba(255,255,255,0.04);display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                        <input type="search" id="nat-comment" placeholder="Nom (ex: Home Assistant)" style="min-width:160px;" />
+                        <select id="nat-proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select>
+                        <input type="search" id="nat-wan-port" placeholder="Port WAN" style="width:95px;" />
+                        <input type="search" id="nat-lan-ip" placeholder="IP LAN (ex: 192.168.1.10)" style="min-width:155px;" />
+                        <input type="search" id="nat-lan-port" placeholder="Port LAN" style="width:95px;" />
+                        <button class="primary" id="btn-save-nat-rule">Créer</button>
+                      </div>`
+                    : ""
+                }
+                <div class="table-wrap" style="margin-top:10px;">
+                <table>
+                  <thead><tr><th>État</th><th>Règle</th><th>Protocole</th><th>Port WAN</th><th>Cible LAN</th>${caps.supports_nat_write ? "<th></th>" : ""}</tr></thead>
+                  <tbody>
+                    ${
+                      natRules.length === 0
+                        ? `<tr><td colspan="${caps.supports_nat_write ? 6 : 5}" style="color:#8b949e;">Aucune règle NAT exposée ou configurée.</td></tr>`
+                        : natRules
+                            .map(
+                              (nr) => `<tr>
+                                <td>${nr.enabled ? '<span class="pill-ok">● Actif</span>' : '<span style="color:#6e7681">○ Inactif</span>'}</td>
+                                <td><strong>${_escapeHtml(nr.comment || nr.id || "Règle")}</strong></td>
+                                <td><code>${_escapeHtml(String(nr.protocol || "tcp").toUpperCase())}</code></td>
+                                <td><code>${_escapeHtml(nr.wan_port_start)}${nr.wan_port_end && nr.wan_port_end !== nr.wan_port_start ? `-${_escapeHtml(nr.wan_port_end)}` : ""}</code></td>
+                                <td><code>${_escapeHtml(nr.lan_ip)}:${_escapeHtml(nr.lan_port)}</code></td>
+                                ${
+                                  caps.supports_nat_write
+                                    ? `<td><button class="remote-btn danger btn-del-nat" data-id="${_escapeHtml(nr.id)}" title="Supprimer">🗑</button></td>`
+                                    : ""
+                                }
+                              </tr>`
+                            )
+                            .join("")
+                    }
+                  </tbody>
+                </table>
                 </div>`
               : ""
           }
-          <div class="table-wrap">
-          <table>
-            <thead><tr><th>État</th><th>Règle</th><th>Protocole</th><th>Port WAN</th><th>Cible LAN</th>${caps.supports_nat_write ? "<th></th>" : ""}</tr></thead>
-            <tbody>
-              ${
-                natRules.length === 0
-                  ? `<tr><td colspan="${caps.supports_nat_write ? 6 : 5}" style="color:#8b949e;">Aucune règle NAT exposée ou configurée.</td></tr>`
-                  : natRules
-                      .map(
-                        (nr) => `<tr>
-                          <td>${nr.enabled ? '<span class="pill-ok">● Actif</span>' : '<span style="color:#6e7681">○ Inactif</span>'}</td>
-                          <td><strong>${_escapeHtml(nr.comment || nr.id || "Règle")}</strong></td>
-                          <td><code>${_escapeHtml(String(nr.protocol || "tcp").toUpperCase())}</code></td>
-                          <td><code>${_escapeHtml(nr.wan_port_start)}${nr.wan_port_end && nr.wan_port_end !== nr.wan_port_start ? `-${_escapeHtml(nr.wan_port_end)}` : ""}</code></td>
-                          <td><code>${_escapeHtml(nr.lan_ip)}:${_escapeHtml(nr.lan_port)}</code></td>
-                          ${
-                            caps.supports_nat_write
-                              ? `<td><button class="remote-btn danger btn-del-nat" data-id="${_escapeHtml(nr.id)}" title="Supprimer">🗑</button></td>`
-                              : ""
-                          }
-                        </tr>`
-                      )
-                      .join("")
-              }
-            </tbody>
-          </table>
-          </div>
         </div>
         <div class="card">
-          <strong>Baux DHCP statiques (${dhcpLeases.length})</strong>
-          <div class="table-wrap">
-          <table>
-            <thead><tr><th>Nom / Commentaire</th><th>Adresse IPv4</th><th>Adresse MAC</th>${caps.supports_dhcp_write ? "<th></th>" : ""}</tr></thead>
-            <tbody>
-              ${
-                dhcpLeases.length === 0
-                  ? `<tr><td colspan="${caps.supports_dhcp_write ? 4 : 3}" style="color:#8b949e;">Aucun bail DHCP statique exposé ou configuré.</td></tr>`
-                  : dhcpLeases
-                      .map(
-                        (dl) => `<tr>
-                          <td><strong>${_escapeHtml(dl.hostname || dl.comment || "Équipement")}</strong></td>
-                          <td><code>${_escapeHtml(dl.ip)}</code></td>
-                          <td><code>${_escapeHtml(dl.mac)}</code></td>
-                          ${
-                            caps.supports_dhcp_write
-                              ? `<td><button class="remote-btn danger btn-del-dhcp" data-mac="${_escapeHtml(dl.mac)}" title="Supprimer">🗑</button></td>`
-                              : ""
-                          }
-                        </tr>`
-                      )
-                      .join("")
-              }
-            </tbody>
-          </table>
+          <div class="acc-head" id="btn-acc-dhcp">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="acc-chev">${this._dhcpOpen ? "▾" : "▸"}</span>
+              <strong>Baux DHCP statiques (${dhcpLeases.length})</strong>
+            </div>
           </div>
+          ${
+            this._dhcpOpen
+              ? `<div class="table-wrap" style="margin-top:10px;">
+                  <table>
+                    <thead><tr><th>Nom / Commentaire</th><th>Adresse IPv4</th><th>Adresse MAC</th>${caps.supports_dhcp_write ? "<th></th>" : ""}</tr></thead>
+                    <tbody>
+                      ${
+                        dhcpLeases.length === 0
+                          ? `<tr><td colspan="${caps.supports_dhcp_write ? 4 : 3}" style="color:#8b949e;">Aucun bail DHCP statique exposé ou configuré.</td></tr>`
+                          : dhcpLeases
+                              .map(
+                                (dl) => `<tr>
+                                  <td><strong>${_escapeHtml(dl.hostname || dl.comment || "Équipement")}</strong></td>
+                                  <td><code>${_escapeHtml(dl.ip)}</code></td>
+                                  <td><code>${_escapeHtml(dl.mac)}</code></td>
+                                  ${
+                                    caps.supports_dhcp_write
+                                      ? `<td><button class="remote-btn danger btn-del-dhcp" data-mac="${_escapeHtml(dl.mac)}" title="Supprimer">🗑</button></td>`
+                                      : ""
+                                  }
+                                </tr>`
+                              )
+                              .join("")
+                      }
+                    </tbody>
+                  </table>
+                </div>`
+              : ""
+          }
         </div>
       `;
     } else if (this._activeTab === "tools") {
@@ -3345,6 +3408,40 @@ class DomoLinkBoxPanel extends HTMLElement {
         this._render();
       };
     });
+    sr.querySelectorAll(".mesh-band-pill").forEach((b) => {
+      b.onclick = () => {
+        const bk = b.dataset.band || "";
+        if (!bk) return;
+        const cur = Array.isArray(this._meshBandFilters) ? [...this._meshBandFilters] : [];
+        const idx = cur.indexOf(bk);
+        if (idx >= 0) cur.splice(idx, 1);
+        else cur.push(bk);
+        this._meshBandFilters = cur;
+        this._render();
+      };
+    });
+    const btnBandClear = sr.getElementById("btn-mesh-band-clear");
+    if (btnBandClear) {
+      btnBandClear.onclick = () => {
+        this._meshBandFilters = [];
+        this._render();
+      };
+    }
+    const btnAccNat = sr.getElementById("btn-acc-nat");
+    if (btnAccNat) {
+      btnAccNat.onclick = (e) => {
+        if (e.target && e.target.id === "btn-toggle-nat-form") return;
+        this._natOpen = !this._natOpen;
+        this._render();
+      };
+    }
+    const btnAccDhcp = sr.getElementById("btn-acc-dhcp");
+    if (btnAccDhcp) {
+      btnAccDhcp.onclick = () => {
+        this._dhcpOpen = !this._dhcpOpen;
+        this._render();
+      };
+    }
     const btnZIn = sr.getElementById("btn-mesh-zoom-in");
     if (btnZIn) {
       btnZIn.onclick = () => {
