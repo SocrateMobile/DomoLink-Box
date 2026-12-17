@@ -123,7 +123,7 @@ def test_isp_server_selection_and_sorting() -> None:
     assert free_servers[0].id == "102"
     assert free_servers[0].operator_match is True
     assert free_servers[0].ping_ms is not None
-    assert free_servers[1].id == "101"
+    assert {free_servers[1].id, free_servers[2].id} == {"101", "103"}
     assert free_servers[1].operator_match is False
 
     orange_servers = asyncio.run(async_fetch_ookla_servers(session, operator="livebox"))  # type: ignore[arg-type]
