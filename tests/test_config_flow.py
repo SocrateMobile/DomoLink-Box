@@ -180,3 +180,70 @@ def test_config_flow_logs_and_classifies_dns_and_ssl_errors(caplog: pytest.LogCa
     assert res_gen["type"] == "form"
     assert res_gen["errors"]["base"] == "cannot_connect"
     assert "Échec de connexion à la box (192.168.1.1:80)" in caplog.text
+
+
+def test_reauth_flow_updates_entry_and_handles_invalid_auth(monkeypatch):
+    """Verify async_step_reauth and async_step_reauth_confirm validate and update the entry."""
+    from types import SimpleNamespace
+    from homeassistant import config_entries
+    from custom_components.domolink_box.drivers import BoxAuthError
+
+    reauth_entry = ConfigEntry(
+        entry_id="reauth_1",
+        data={
+            CONF_OPERATOR: OP_LIVEBOX,
+            CONF_HOST: "192.168.1.1",
+            CONF_PORT: 80,
+            CONF_USE_HTTPS: False,
+            "username": "admin",
+            CONF_PASSWORD: "old_password",
+        },
+    )
+
+    flow = DomoLinkBoxConfigFlow()
+    flow.hass = _make_hass_with_session(FakeClientSession(lambda *a, **kw: FakeHttpResponse()))
+    flow.context = {"source": "reauth"}
+    flow._get_reauth_entry = lambda: reauth_entry
+    updated_calls = []
+    flow.async_update_reload_and_abort = lambda entry, data_updates=None, **kw: (
+        updated_calls.append((entry, data_updates)) or {"type": "abort", "reason": "reauth_successful"}
+    )
+
+    res_form = asyncio.run(flow.async_step_reauth(reauth_entry.data))
+    assert res_form["type"] == "form"
+    assert res_form["step_id"] == "reauth_confirm"
+
+    class FakeDriver:
+        host = "192.168.1.1"
+        port = 80
+        use_https = False
+
+        def __init__(self, should_fail: bool) -> None:
+            self._should_fail = should_fail
+
+        async def async_authenticate(self) -> None:
+            if self._should_fail:
+                raise BoxAuthError("bad password")
+
+        async def async_fetch_snapshot(self):
+            return SimpleNamespace(
+                device=SimpleNamespace(serial_or_uid="LB123", model_name="Livebox 6")
+            )
+
+    monkeypatch.setattr(
+        "custom_components.domolink_box.config_flow.create_box_driver",
+        lambda session, cfg: FakeDriver(cfg.get(CONF_PASSWORD) == "wrong"),
+    )
+
+    res_err = asyncio.run(flow.async_step_reauth_confirm({CONF_PASSWORD: "wrong"}))
+    assert res_err["type"] == "form"
+    assert res_err["step_id"] == "reauth_confirm"
+    assert res_err["errors"]["base"] == "invalid_auth"
+    assert updated_calls == []
+
+    res_ok = asyncio.run(flow.async_step_reauth_confirm({"username": "admin", CONF_PASSWORD: "new_password"}))
+    assert res_ok["type"] == "abort"
+    assert res_ok["reason"] == "reauth_successful"
+    assert len(updated_calls) == 1
+    assert updated_calls[0][0] is reauth_entry
+    assert updated_calls[0][1][CONF_PASSWORD] == "new_password"

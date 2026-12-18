@@ -35,6 +35,14 @@
           "username": "Identifiant administrateur",
           "password": "Mot de passe administrateur"
         }
+      },
+      "reauth_confirm": {
+        "title": "Réauthentification {operator}",
+        "description": "Vos identifiants pour {host} ont été refusés. Saisissez les nouveaux identifiants administrateur.",
+        "data": {
+          "username": "Identifiant administrateur",
+          "password": "Mot de passe administrateur"
+        }
       }
     },
     "error": {
@@ -46,7 +54,8 @@
       "pairing_denied": "L'autorisation sur la Freebox a expiré ou a été refusée."
     },
     "abort": {
-      "already_configured": "Cette box est déjà configurée dans DomoLink Box."
+      "already_configured": "Cette box est déjà configurée dans DomoLink Box.",
+      "reauth_successful": "La réauthentification a réussi."
     }
   },
   "options": {

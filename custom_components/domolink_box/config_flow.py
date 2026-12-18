@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import socket
 import ssl
+from collections.abc import Mapping
 from typing import Any
 
 import aiohttp
@@ -106,6 +107,7 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._discovered: list[DiscoveredBox] = []
         self._draft: dict[str, Any] = {}
         self._freebox_track_id: int | None = None
+        self._is_reauth: bool = False
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -311,6 +313,25 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             description_placeholders={"host": host},
         )
 
+    def _credentials_schema(self, op: str, default_username: str | None = None) -> vol.Schema:
+        """Build credential form schema for ISP boxes and 4G/5G routers."""
+        fields: dict[Any, Any] = {}
+        if op in (
+            OP_LIVEBOX,
+            OP_SFR,
+            OP_HUAWEI_LTE,
+            OP_TELTONIKA,
+            OP_MIKROTIK,
+            OP_ALCATEL_TCL,
+            OP_NOKIA_FASTMILE,
+            OP_NETGEAR_LTE,
+        ):
+            fields[vol.Optional(CONF_USERNAME, default=default_username or "admin")] = str
+        fields[vol.Required(CONF_PASSWORD)] = selector.TextSelector(
+            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+        )
+        return vol.Schema(fields)
+
     async def async_step_credentials(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -328,25 +349,50 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if not errors:
                 return res
 
-        fields: dict[Any, Any] = {}
-        if op in (
-            OP_LIVEBOX,
-            OP_SFR,
-            OP_HUAWEI_LTE,
-            OP_TELTONIKA,
-            OP_MIKROTIK,
-            OP_ALCATEL_TCL,
-            OP_NOKIA_FASTMILE,
-            OP_NETGEAR_LTE,
-        ):
-            fields[vol.Optional(CONF_USERNAME, default="admin")] = str
-        fields[vol.Required(CONF_PASSWORD)] = selector.TextSelector(
-            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-        )
-
         return self.async_show_form(
             step_id="credentials",
-            data_schema=vol.Schema(fields),
+            data_schema=self._credentials_schema(op),
+            errors=errors,
+            description_placeholders={
+                "operator": SUPPORTED_OPERATORS.get(op, op),
+                "host": str(self._draft.get(CONF_HOST, "")),
+            },
+        )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Handle reauthentication when the router rejects stored credentials."""
+        reauth_entry = self._get_reauth_entry()
+        self._draft = dict(reauth_entry.data)
+        self._freebox_track_id = None
+        self._is_reauth = True
+        if self._draft.get(CONF_OPERATOR) == OP_FREEBOX:
+            return await self.async_step_freebox_link()
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Prompt user for updated router credentials and reload the entry."""
+        errors: dict[str, str] = {}
+        op = str(self._draft.get(CONF_OPERATOR) or OP_LIVEBOX)
+        default_user = str(
+            self._draft.get(CONF_USERNAME) or ("root" if op == OP_GLINET else "admin")
+        )
+
+        if user_input is not None:
+            self._draft[CONF_USERNAME] = str(
+                user_input.get(CONF_USERNAME) or default_user
+            ).strip()
+            self._draft[CONF_PASSWORD] = str(user_input.get(CONF_PASSWORD) or "")
+            res = await self._validate_and_create_entry(errors, step_id="reauth_confirm")
+            if not errors:
+                return res
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=self._credentials_schema(op, default_username=default_user),
             errors=errors,
             description_placeholders={
                 "operator": SUPPORTED_OPERATORS.get(op, op),
@@ -391,12 +437,19 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
 
         serial = snap.device.serial_or_uid or str(self._draft.get(CONF_SERIAL) or self._draft[CONF_HOST])
+        self._draft[CONF_SERIAL] = serial
+        self._draft[CONF_MODEL_NAME] = snap.device.model_name
+
+        if self._is_reauth or getattr(self, "source", None) == getattr(config_entries, "SOURCE_REAUTH", "reauth"):
+            return self.async_update_reload_and_abort(
+                self._get_reauth_entry(),
+                data_updates=self._draft,
+            )
+
         unique_id = f"{self._draft[CONF_OPERATOR]}_{serial}".lower()
         await self.async_set_unique_id(unique_id)
         self._abort_if_unique_id_configured()
 
-        self._draft[CONF_SERIAL] = serial
-        self._draft[CONF_MODEL_NAME] = snap.device.model_name
         return self.async_create_entry(title=snap.device.model_name, data=self._draft)
 
     @staticmethod

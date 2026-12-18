@@ -35,6 +35,14 @@
           "username": "Admin username",
           "password": "Admin password"
         }
+      },
+      "reauth_confirm": {
+        "title": "{operator} Reauthentication",
+        "description": "Your credentials for {host} were rejected. Enter the updated admin credentials.",
+        "data": {
+          "username": "Admin username",
+          "password": "Admin password"
+        }
       }
     },
     "error": {
@@ -46,7 +54,8 @@
       "pairing_denied": "Freebox authorization timed out or was denied."
     },
     "abort": {
-      "already_configured": "This router is already configured in DomoLink Box."
+      "already_configured": "This router is already configured in DomoLink Box.",
+      "reauth_successful": "Reauthentication was successful."
     }
   },
   "options": {
