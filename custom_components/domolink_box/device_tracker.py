@@ -1,8 +1,11 @@
 """Optional LAN device_tracker platform for DomoLink Box (disabled by default)."""
 from __future__ import annotations
 
-from homeassistant.components.device_tracker import SourceType
-from homeassistant.components.device_tracker.config_entry import ScannerEntity
+try:
+    from homeassistant.components.device_tracker import ScannerEntity, SourceType
+except ImportError:
+    from homeassistant.components.device_tracker import SourceType
+    from homeassistant.components.device_tracker.config_entry import ScannerEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback

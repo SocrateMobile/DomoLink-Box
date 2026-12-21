@@ -11,6 +11,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -119,6 +120,7 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         self._prev_wan_ipv4: str | None = None
         self._prev_uptime_seconds: int | None = None
         self._sim_quota_warned: bool = False
+        self._consecutive_errors: int = 0
         interval = self._compute_interval(entry)
         super().__init__(
             hass,
@@ -201,16 +203,35 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         await async_sync_sidebar_panel(self.hass, bool(enabled))
         self.async_set_updated_data(self.data)
 
+    def _resolve_parent_device_id(self) -> str | None:
+        """Resolve Home Assistant device registry ID for the parent box (HA 2026.8+ via_device_id)."""
+        try:
+            dev_reg = dr.async_get(self.hass)
+            parent = dev_reg.async_get_device(identifiers={(DOMAIN, self.unique_box_id)})
+            return parent.id if parent is not None else None
+        except Exception:
+            return None
+
+    def _via_parent_kwargs(self) -> dict[str, Any]:
+        """Return via_device_id when supported by HA Core, falling back to via_device on older HA."""
+        annotations = getattr(DeviceInfo, "__annotations__", {})
+        if "via_device_id" in annotations:
+            parent_id = self._resolve_parent_device_id()
+            if parent_id:
+                return {"via_device_id": parent_id}
+            return {}
+        return {"via_device": (DOMAIN, self.unique_box_id)}
+
     def repeater_device_info(self, repeater: WifiRepeater) -> DeviceInfo:
         """Return Home Assistant DeviceInfo for a discovered Wi-Fi repeater."""
         op_label = SUPPORTED_OPERATORS.get(self.operator, "ISP Router")
         return DeviceInfo(
             identifiers={(DOMAIN, f"{self.unique_box_id}_rep_{repeater.id}")},
-            via_device=(DOMAIN, self.unique_box_id),
             name=repeater.name,
             manufacturer=op_label,
             model=repeater.model,
             sw_version=repeater.firmware_version or None,
+            **self._via_parent_kwargs(),
         )
 
     def player_device_info(self, player: TvPlayer) -> DeviceInfo:
@@ -218,10 +239,10 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         op_label = SUPPORTED_OPERATORS.get(self.operator, "ISP Router")
         return DeviceInfo(
             identifiers={(DOMAIN, f"{self.unique_box_id}_stb_{player.id}")},
-            via_device=(DOMAIN, self.unique_box_id),
             name=player.name,
             manufacturer=op_label,
             model=player.model,
+            **self._via_parent_kwargs(),
         )
 
     @property
@@ -569,9 +590,29 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         except BoxAuthError as err:
             raise ConfigEntryAuthFailed(f"Authentication failed on {self.operator}: {err}") from err
         except BoxDriverError as err:
+            self._consecutive_errors += 1
+            if self.data is not None and self._consecutive_errors <= 2:
+                _LOGGER.warning(
+                    "Transient communication error with %s (%d/3), keeping last valid snapshot: %s",
+                    self.operator,
+                    self._consecutive_errors,
+                    err,
+                )
+                return self.data
             raise UpdateFailed(f"Communication error with {self.operator}: {err}") from err
         except Exception as err:
+            self._consecutive_errors += 1
+            if self.data is not None and self._consecutive_errors <= 2:
+                _LOGGER.warning(
+                    "Transient error polling %s (%d/3), keeping last valid snapshot: %s",
+                    self.operator,
+                    self._consecutive_errors,
+                    err,
+                )
+                return self.data
             raise UpdateFailed(f"Unexpected error polling {self.operator}: {err}") from err
+
+        self._consecutive_errors = 0
 
         if not snap.device.lan_ip or not is_ipv4_address(snap.device.lan_ip):
             cfg_host = str(self.entry.data.get(CONF_HOST) or "").strip()

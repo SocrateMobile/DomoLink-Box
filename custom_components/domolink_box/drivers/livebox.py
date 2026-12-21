@@ -90,6 +90,11 @@ class LiveboxDriver(BaseBoxDriver):
         self._auth_lock = asyncio.Lock()
         self._last_topology_ts: float = 0.0
         self._cached_topology: dict[str, Any] = {}
+        self._prev_rx_bytes: int | None = None
+        self._prev_tx_bytes: int | None = None
+        self._prev_stats_ts: float | None = None
+        self._last_rate_down_kbps: float = 0.0
+        self._last_rate_up_kbps: float = 0.0
 
     def _store_response_cookies(self, resp: Any) -> None:
         """Extract session cookies safely, including Livebox keys with '/' (e.g. '<ctx>/sessid')."""
@@ -315,6 +320,7 @@ class LiveboxDriver(BaseBoxDriver):
             self._optional_ws("NMC", "getRebootReason"),
             self._optional_ws("RemoteAccess", "get"),
             self._optional_ws("DynDNS", "getHosts"),
+            self._optional_ws("NeMo.Intf.data", "getMIBs", {"mibs": "base"}),
         ]
         if need_topology:
             coros.append(
@@ -339,9 +345,10 @@ class LiveboxDriver(BaseBoxDriver):
             reboot_res,
             remote_res,
             dyndns_res,
-        ) = results[:16]
-        if need_topology and len(results) > 16 and results[16]:
-            self._cached_topology = results[16]
+            data_mibs_res,
+        ) = results[:17]
+        if need_topology and len(results) > 17 and results[17]:
+            self._cached_topology = results[17]
             self._last_topology_ts = now
 
         dev_st = dev_res.get("status") if isinstance(dev_res.get("status"), dict) else {}
@@ -456,7 +463,48 @@ class LiveboxDriver(BaseBoxDriver):
             "xdsl" if "dsl" in link_raw else link_raw
         )
 
-        stats_st = stats_res.get("status") if isinstance(stats_res.get("status"), dict) else {}
+        stats_st = (
+            stats_res.get("status")
+            if isinstance(stats_res.get("status"), dict)
+            else (stats_res.get("data") if isinstance(stats_res.get("data"), dict) else {})
+        )
+        # Extract cumulative WAN byte counters across Livebox 4/5/6/7 FTTH & xDSL schemas
+        bytes_rx: int | None = None
+        bytes_tx: int | None = None
+        counter_sources: list[dict[str, Any]] = [stats_st, wan_data]
+        for mib_resp in (data_mibs_res, gpon_res):
+            if not isinstance(mib_resp, dict):
+                continue
+            mib_st = mib_resp.get("status") if isinstance(mib_resp.get("status"), dict) else {}
+            if not mib_st and isinstance(mib_resp.get("data"), dict):
+                mib_st = mib_resp["data"]
+            if isinstance(mib_st, dict):
+                counter_sources.append(mib_st)
+                for sub_val in mib_st.values():
+                    if isinstance(sub_val, dict):
+                        counter_sources.append(sub_val)
+                        for leaf_val in sub_val.values():
+                            if isinstance(leaf_val, dict):
+                                counter_sources.append(leaf_val)
+
+        for src in counter_sources:
+            if bytes_rx is None:
+                for rk in ("BytesReceived", "RxBytes", "bytesReceived", "rx_bytes"):
+                    if src.get(rk) is not None:
+                        val = safe_int(src.get(rk), -1)
+                        if val >= 0:
+                            bytes_rx = val
+                            break
+            if bytes_tx is None:
+                for tk in ("BytesSent", "TxBytes", "bytesSent", "tx_bytes"):
+                    if src.get(tk) is not None:
+                        val = safe_int(src.get(tk), -1)
+                        if val >= 0:
+                            bytes_tx = val
+                            break
+            if bytes_rx is not None and bytes_tx is not None:
+                break
+
         down_kbps = safe_float(
             stats_st.get("DownstreamCurrRate")
             or wan_data.get("DownstreamCurrRate")
@@ -468,6 +516,38 @@ class LiveboxDriver(BaseBoxDriver):
             or 0.0
         )
 
+        # On FTTH Livebox (4/5/6/7), DownstreamCurrRate/UpstreamCurrRate are 0 or absent:
+        # compute real-time throughput (kbit/s) from byte counter deltas between polls.
+        if (down_kbps <= 0.0 or up_kbps <= 0.0) and bytes_rx is not None and bytes_tx is not None:
+            if (
+                self._prev_stats_ts is not None
+                and self._prev_rx_bytes is not None
+                and self._prev_tx_bytes is not None
+            ):
+                dt = now - self._prev_stats_ts
+                if dt >= 1.0:
+                    d_rx = bytes_rx - self._prev_rx_bytes
+                    d_tx = bytes_tx - self._prev_tx_bytes
+                    # Handle 32-bit unsigned counter wrap-around gracefully
+                    if d_rx < 0 and self._prev_rx_bytes < 2**32:
+                        d_rx += 2**32
+                    if d_tx < 0 and self._prev_tx_bytes < 2**32:
+                        d_tx += 2**32
+                    if d_rx >= 0 and down_kbps <= 0.0:
+                        down_kbps = (d_rx * 8.0) / (dt * 1000.0)
+                        self._last_rate_down_kbps = down_kbps
+                    if d_tx >= 0 and up_kbps <= 0.0:
+                        up_kbps = (d_tx * 8.0) / (dt * 1000.0)
+                        self._last_rate_up_kbps = up_kbps
+                else:
+                    if down_kbps <= 0.0:
+                        down_kbps = self._last_rate_down_kbps
+                    if up_kbps <= 0.0:
+                        up_kbps = self._last_rate_up_kbps
+            self._prev_rx_bytes = bytes_rx
+            self._prev_tx_bytes = bytes_tx
+            self._prev_stats_ts = now
+
         wan = WanStatus(
             connected=(str(wan_data.get("WanState") or "").lower() == "up" or bool(wan_res.get("status") is True)),
             link_type=link_type,
@@ -477,8 +557,8 @@ class LiveboxDriver(BaseBoxDriver):
             rate_up_kbps=round(up_kbps, 1),
             max_down_kbps=safe_float(wan_data.get("DownstreamMaxRate")) or None,
             max_up_kbps=safe_float(wan_data.get("UpstreamMaxRate")) or None,
-            bytes_down_total=safe_int(stats_st.get("BytesReceived")) if stats_st.get("BytesReceived") is not None else None,
-            bytes_up_total=safe_int(stats_st.get("BytesSent")) if stats_st.get("BytesSent") is not None else None,
+            bytes_down_total=bytes_rx,
+            bytes_up_total=bytes_tx,
         )
 
         wifi_st = wifi_res.get("status") if isinstance(wifi_res.get("status"), dict) else (
@@ -521,8 +601,12 @@ class LiveboxDriver(BaseBoxDriver):
             if not mac:
                 continue
             itype = str(h.get("InterfaceType") or h.get("Layer2Interface") or "").lower()
-            conn_type = "wifi" if ("802.11" in itype or "wifi" in itype or "wlan" in itype) else (
-                "ethernet" if "eth" in itype else "unknown"
+            tags_val = h.get("Tags") or ""
+            tags_lower = " ".join(tags_val).lower() if isinstance(tags_val, list) else str(tags_val).lower()
+            conn_type = (
+                "wifi"
+                if ("802.11" in itype or "wifi" in itype or "wlan" in itype or "wifi" in tags_lower)
+                else ("ethernet" if ("eth" in itype or "eth" in tags_lower) else "unknown")
             )
             master = str(h.get("Master") or "").upper()
             parent_id = master.replace(":", "").lower() if master else "gateway"

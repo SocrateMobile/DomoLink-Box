@@ -4,10 +4,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
 import aiohttp
+
+_LOGGER = logging.getLogger(__name__)
 
 from ..const import (
     FREEBOX_APP_ID,
@@ -111,6 +115,8 @@ class FreeboxDriver(BaseBoxDriver):
         self.api_version = ver if ver.startswith("v") else f"v{ver}"
         self.session_token: str | None = None
         self._auth_lock = asyncio.Lock()
+        # Limit concurrent requests so Freebox Pop/Mini embedded HTTP server never drops sockets
+        self._req_sem = asyncio.Semaphore(4)
 
     def _api_url(self, path: str) -> str:
         clean = path.lstrip("/")
@@ -312,25 +318,85 @@ class FreeboxDriver(BaseBoxDriver):
         if require_auth and not self.session_token:
             await self.async_authenticate()
 
-        headers: dict[str, str] = {"Accept": "application/json"}
-        if require_auth and self.session_token:
-            headers["X-Fbx-App-Auth"] = self.session_token
+        max_attempts = 3 if method.upper() == "GET" else 2
+        last_err: Exception | None = None
+        status = 0
+        data: Any = None
 
-        try:
-            async with self._session.request(
-                method,
-                self._api_url(path),
-                json=json_body,
-                headers=headers,
-                ssl=False,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                status = resp.status
-                data = await resp.json(content_type=None)
-        except Exception as err:
+        for attempt in range(max_attempts):
+            if require_auth and not self.session_token:
+                await self.async_authenticate()
+
+            headers: dict[str, str] = {"Accept": "application/json"}
+            if require_auth and self.session_token:
+                headers["X-Fbx-App-Auth"] = self.session_token
+
+            raw_snippet = ""
+            try:
+                async with self._req_sem:
+                    async with self._session.request(
+                        method,
+                        self._api_url(path),
+                        json=json_body,
+                        headers=headers,
+                        ssl=False,
+                        timeout=aiohttp.ClientTimeout(total=15),
+                    ) as resp:
+                        status = resp.status
+                        text_fn = getattr(resp, "text", None)
+                        raw_text: Any = await text_fn() if callable(text_fn) else None
+                        if isinstance(raw_text, str):
+                            raw_snippet = raw_text[:120].replace("\n", " ").strip()
+                            if not raw_text.strip():
+                                raise ValueError(f"empty body (HTTP {status})")
+                            data = json.loads(raw_text)
+                        else:
+                            data = await resp.json(content_type=None)
+                if status >= 500 and attempt < max_attempts - 1:
+                    _LOGGER.debug(
+                        "Freebox [%s %s] returned HTTP %s (attempt %d/%d), retrying: %s",
+                        method,
+                        path,
+                        status,
+                        attempt + 1,
+                        max_attempts,
+                        raw_snippet,
+                    )
+                    await asyncio.sleep(0.4 * (attempt + 1))
+                    continue
+                last_err = None
+                break
+            except (json.JSONDecodeError, ValueError, aiohttp.ClientError, TimeoutError) as err:
+                last_err = err
+                _LOGGER.debug(
+                    "Freebox [%s %s] transient failure (attempt %d/%d, HTTP %s, body=%r): %s",
+                    method,
+                    path,
+                    attempt + 1,
+                    max_attempts,
+                    status,
+                    raw_snippet,
+                    err,
+                )
+                if attempt < max_attempts - 1:
+                    # On second retry for empty/non-JSON body, refresh session once in case Freebox dropped it
+                    if require_auth and retry_auth and attempt == 1:
+                        self.session_token = None
+                    await asyncio.sleep(0.4 * (attempt + 1))
+                    continue
+                detail = f"Freebox request [{method} {path}] failed (HTTP {status or 'n/a'})"
+                if raw_snippet:
+                    detail += f" [body={raw_snippet!r}]"
+                raise classify_network_error(err, detail) from err
+            except Exception as err:
+                raise classify_network_error(
+                    err, f"Freebox request [{method} {path}] failed"
+                ) from err
+
+        if last_err is not None:
             raise classify_network_error(
-                err, f"Freebox request [{method} {path}] failed"
-            ) from err
+                last_err, f"Freebox request [{method} {path}] failed (HTTP {status or 'n/a'})"
+            ) from last_err
 
         if not isinstance(data, dict):
             raise BoxDriverError(f"Freebox invalid JSON on {path} (HTTP {status})")

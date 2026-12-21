@@ -77,3 +77,40 @@ def test_livebox_http_to_https_redirect_upgrades_and_disables_ssl_verify() -> No
     assert drv.context_id == "ctx_https"
     assert drv.use_https is True
     assert drv.port == 443
+
+
+def test_livebox_ftth_rate_computed_from_byte_counters() -> None:
+    """On FTTH Livebox where DownstreamCurrRate is 0, throughput is computed from BytesReceived/BytesSent deltas."""
+    import asyncio
+    from unittest.mock import AsyncMock
+    import pytest
+
+    drv = LiveboxDriver(session=None, password="secret")  # type: ignore[arg-type]
+    drv.context_id = "ctx-1"
+
+    poll_idx = {"i": 0}
+
+    async def fake_ws(service: str, method: str, params=None, **kwargs):
+        if service == "DeviceInfo":
+            return {"status": {"ProductClass": "Livebox 6", "SoftwareVersion": "1.0", "SerialNumber": "LB6", "UpTime": 1000}}
+        if service == "NMC" and method == "getWANStatus":
+            return {"data": {"WanState": "up", "LinkType": "gpon", "IPAddress": "80.1.2.3"}}
+        if service == "HomeLan" and method == "getWANCounters":
+            if poll_idx["i"] == 0:
+                return {"status": {"BytesReceived": 1_000_000, "BytesSent": 500_000}}
+            return {"status": {"BytesReceived": 2_250_000, "BytesSent": 750_000}}
+        return {"status": {}}
+
+    drv._ws_call = AsyncMock(side_effect=fake_ws)  # type: ignore[method-assign]
+
+    snap1 = asyncio.run(drv.async_fetch_snapshot())
+    assert snap1.wan.bytes_down_total == 1_000_000
+    assert snap1.wan.bytes_up_total == 500_000
+
+    # Simulate 10 seconds elapsed before next poll: +1,250,000 B RX = 1000.0 kb/s, +250,000 B TX = 200.0 kb/s
+    drv._prev_stats_ts = (drv._prev_stats_ts or 0.0) - 10.0
+    poll_idx["i"] = 1
+    snap2 = asyncio.run(drv.async_fetch_snapshot())
+    assert snap2.wan.rate_down_kbps == pytest.approx(1000.0, rel=0.05)
+    assert snap2.wan.rate_up_kbps == pytest.approx(200.0, rel=0.05)
+

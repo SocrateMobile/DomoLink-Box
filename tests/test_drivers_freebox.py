@@ -170,3 +170,38 @@ def test_freebox_insufficient_rights_on_optional_endpoints_does_not_fail_auth() 
     assert snap.wan.connected is True
     assert snap.calls == []
     assert snap.players == []
+
+
+def test_freebox_retries_empty_non_json_body() -> None:
+    """Freebox Pop transient empty body on GET connection/ is retried cleanly without failing."""
+    import asyncio
+
+    class _EmptyThenJsonResp:
+        def __init__(self, status: int, body: str) -> None:
+            self.status = status
+            self._body = body
+
+        async def text(self) -> str:
+            return self._body
+
+        async def __aenter__(self) -> "_EmptyThenJsonResp":
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    calls = {"n": 0}
+
+    class _FlakySession:
+        def request(self, method: str, url: str, **kwargs: object) -> _EmptyThenJsonResp:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _EmptyThenJsonResp(200, "")
+            return _EmptyThenJsonResp(200, '{"success": true, "result": {"state": "up"}}')
+
+    drv = FreeboxDriver(_FlakySession(), app_token="tok")  # type: ignore[arg-type]
+    drv.session_token = "sess"
+    res = asyncio.run(drv._raw_request("GET", "connection/"))
+    assert calls["n"] == 2
+    assert res["result"]["state"] == "up"
+
