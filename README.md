@@ -89,7 +89,7 @@ Un grand merci aux membres de la communauté **HACF** et **GitHub** qui contribu
 
 - **@bernardducommun** *(HACF)* — Rapport comparatif détaillé sur Freebox Pop (correction de la concurrence HTTP, retry automatique, tolérance aux erreurs transitoires, noms personnalisés des répéteurs et avertissements de dépréciation HA 2027).
 - **@Claude69** *(HACF)* — Remontée sur les débits Orange Livebox Fibre (FTTH) et calcul temps réel par compteurs d'octets.
-- **@Lbz** *(HACF)* — Diagnostics XML et découverte complète de l'API JSON `/gwapi/` de la SFR Box 10+ (`BOX10H-SER-r0`, Wi-Fi 7 tri-bande, optique ONT, DHCP statique et téléphonie).
+- **@Lbz** *(HACF)* — Rétro-ingénierie complète de l'API JSON `/gwapi/` de la SFR Box 10+ (`BOX10H-SER-r0`) : login `/gwapi/auth/login`, Wi-Fi 7 tri-bande & Invité, appareils connectés, ports Ethernet 10G, optique ONT, DHCP statique et téléphonie.
 
 ## Licence
 

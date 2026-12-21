@@ -18,6 +18,7 @@ from ..const import OP_SFR
 from ..models import (
     BoxCapabilities,
     BoxDeviceInfo,
+    BoxExposure,
     BoxSnapshot,
     CallDirection,
     CallEntry,
@@ -108,8 +109,10 @@ class SfrBoxDriver(BaseBoxDriver):
         self.username = username or "admin"
         self.password = password
         self.token: str | None = None
+        self._gwapi_token: str | None = None
         self._cookies: dict[str, str] = {}
         self._auth_lock = asyncio.Lock()
+        self._gwapi_auth_lock = asyncio.Lock()
         self._prev_bytes_down: int | None = None
         self._prev_bytes_up: int | None = None
         self._prev_rate_ts: float | None = None
@@ -300,14 +303,59 @@ class SfrBoxDriver(BaseBoxDriver):
         except BoxDriverError:
             return None
 
-    async def _optional_gwapi(self, path: str) -> dict[str, Any] | None:
-        """Query SFR Box 10+ JSON /gwapi/ endpoint (best-effort, never raises on older boxes)."""
+    async def _authenticate_gwapi(self) -> bool:
+        """Authenticate against SFR Box 10+ POST /gwapi/auth/login and store Bearer token + cookies."""
+        if not self.password:
+            return False
+        async with self._gwapi_auth_lock:
+            if self._gwapi_token:
+                return True
+            payloads = [
+                {"username": self.username, "password": self.password},
+                {"password": self.password},
+                {"login": self.username, "password": self.password},
+            ]
+            for body in payloads:
+                try:
+                    async with self._session.post(
+                        f"{self.base_url}/gwapi/auth/login",
+                        json=body,
+                        headers={"Accept": "application/json, */*", "Content-Type": "application/json"},
+                        ssl=False,
+                        timeout=aiohttp.ClientTimeout(total=8),
+                    ) as resp:
+                        self._capture_cookies(resp)
+                        if resp.status != 200:
+                            continue
+                        data = await resp.json(content_type=None)
+                except Exception:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                res = data.get("result")
+                if isinstance(res, dict) and str(res.get("status") or "").upper() != "SUCCESS":
+                    continue
+                tok = str((data.get("data") or {}).get("token") or "").strip()
+                if tok:
+                    self._gwapi_token = tok
+                    return True
+                if self._cookies:
+                    return True
+            return False
+
+    async def _optional_gwapi(self, path: str, *, retry_auth: bool = True) -> Any:
+        """Query SFR Box 10+ JSON /gwapi/ endpoint (returns dict or list; never raises on older boxes)."""
+        if not self._gwapi_token and self.password:
+            await self._authenticate_gwapi()
+
         clean = path.lstrip("/")
         headers: dict[str, str] = {"Accept": "application/json, */*"}
         if self._cookies:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
-        if self.token:
-            headers["X-Auth-Token"] = self.token
+        auth_tok = self._gwapi_token or self.token
+        if auth_tok:
+            headers["Authorization"] = f"Bearer {auth_tok}"
+            headers["X-Auth-Token"] = auth_tok
         try:
             async with self._session.get(
                 f"{self.base_url}/gwapi/{clean}",
@@ -315,7 +363,13 @@ class SfrBoxDriver(BaseBoxDriver):
                 ssl=False,
                 timeout=aiohttp.ClientTimeout(total=8),
             ) as resp:
-                if resp.status != 200:
+                status = resp.status
+                if status in (401, 403) and retry_auth and self.password:
+                    self._gwapi_token = None
+                    if await self._authenticate_gwapi():
+                        return await self._optional_gwapi(path, retry_auth=False)
+                    return None
+                if status != 200:
                     return None
                 payload = await resp.json(content_type=None)
         except Exception:
@@ -327,7 +381,7 @@ class SfrBoxDriver(BaseBoxDriver):
         if isinstance(res, dict) and str(res.get("status") or "").upper() != "SUCCESS":
             return None
         data = payload.get("data")
-        return data if isinstance(data, dict) else None
+        return data if isinstance(data, (dict, list)) else None
 
     async def _probe_sfr_stb(self, ip: str) -> bool:
         """Probe SFR STB7/STB8 WebSocket on port 7682 (2s timeout)."""
@@ -674,34 +728,49 @@ class SfrBoxDriver(BaseBoxDriver):
 
         static_leases: list[StaticDhcpLease] = []
         physical_ports: list[PhysicalPort] = []
+        exposure: BoxExposure | None = None
 
         # SFR Box 10+ (BOX10H-SER-r0, Wi-Fi 7) exposes modern JSON REST endpoints under /gwapi/
         is_box10_candidate = "box10" in prod.lower() or (
             wlan_root is None and lan_root is None and "ftth" in infra
         )
         if is_box10_candidate:
+            if not self._gwapi_token and self.password:
+                await self._authenticate_gwapi()
             (
                 gw_dev,
                 gw_wan,
                 gw_opt,
                 gw_ont_st,
                 gw_wifi_std,
+                gw_wifi_pwr,
+                gw_wifi_priv,
+                gw_wifi_guest,
                 gw_r24,
                 gw_r5,
                 gw_r6,
                 gw_dhcp,
                 gw_phone,
+                gw_eth_ports,
+                gw_devices,
+                gw_lan_mgmt,
             ) = await asyncio.gather(
                 self._optional_gwapi("device/info"),
                 self._optional_gwapi("wan/info"),
                 self._optional_gwapi("ont/optical/info"),
                 self._optional_gwapi("ont/status"),
                 self._optional_gwapi("lan/wifi/standard"),
+                self._optional_gwapi("lan/wifi/power"),
+                self._optional_gwapi("lan/wifi/unified/configuration?network_type=PRIVATE"),
+                self._optional_gwapi("lan/wifi/unified/configuration?network_type=GUEST"),
                 self._optional_gwapi("lan/wifi/radio/configuration?frequency=2.4GHz"),
                 self._optional_gwapi("lan/wifi/radio/configuration?frequency=5GHz"),
                 self._optional_gwapi("lan/wifi/radio/configuration?frequency=6GHz"),
                 self._optional_gwapi("lan/dhcp/v4/server/configuration?pool_type=PRIVATE"),
                 self._optional_gwapi("phone/info"),
+                self._optional_gwapi("lan/ethernet/port"),
+                self._optional_gwapi("lan/connected_device"),
+                self._optional_gwapi("lan/management/configuration?lan_type=PRIVATE"),
             )
 
             if isinstance(gw_dev, dict):
@@ -776,6 +845,29 @@ class SfrBoxDriver(BaseBoxDriver):
                 wifi.enabled = bool(gw_bands)
                 wifi.bands_active = gw_bands
                 wifi.radios = gw_radios
+            if isinstance(gw_wifi_pwr, dict) and "enabled" in gw_wifi_pwr:
+                wifi.enabled = bool(gw_wifi_pwr.get("enabled"))
+            if isinstance(gw_wifi_priv, dict):
+                priv_ssid = str(gw_wifi_priv.get("ssid") or "").strip()
+                if priv_ssid:
+                    wifi.ssid_primary = priv_ssid
+                if "enable" in gw_wifi_priv and not gw_bands and not isinstance(gw_wifi_pwr, dict):
+                    wifi.enabled = bool(gw_wifi_priv.get("enable"))
+            if isinstance(gw_wifi_guest, dict):
+                wifi.guest_enabled = bool(gw_wifi_guest.get("enable"))
+                g_ssid = str(gw_wifi_guest.get("ssid") or "").strip()
+                g_key = str(gw_wifi_guest.get("password") or "").strip()
+                if g_ssid:
+                    wifi.guest_ssid = g_ssid
+                if g_key:
+                    wifi.guest_key = g_key
+
+            if isinstance(gw_lan_mgmt, dict):
+                mgmt_ip = str(gw_lan_mgmt.get("ip_address") or "").strip()
+                if mgmt_ip and not device.lan_ip:
+                    device.lan_ip = mgmt_ip
+                if "upnp" in gw_lan_mgmt:
+                    exposure = BoxExposure(upnp_enabled=bool(gw_lan_mgmt.get("upnp")))
 
             if isinstance(gw_dhcp, dict):
                 gw_lan_ip = str(gw_dhcp.get("gateway") or "").strip()
@@ -797,6 +889,30 @@ class SfrBoxDriver(BaseBoxDriver):
                             )
                         )
 
+            if isinstance(gw_eth_ports, list):
+                for idx, ep in enumerate(gw_eth_ports):
+                    if not isinstance(ep, dict):
+                        continue
+                    pid = str(ep.get("id") or f"eth{idx + 1}").strip()
+                    p_st = str(ep.get("status") or "").strip().lower()
+                    cur_br = safe_int(ep.get("current_bitrate"), 0)
+                    max_br = safe_int(ep.get("max_bitrate"), 0)
+                    # Bitrate may be in Mbps (e.g. 1000 / 2500 / 10000) or bps
+                    speed_mbps = (cur_br // 1_000_000) if cur_br > 100_000 else (cur_br or None)
+                    max_mbps = (max_br // 1_000_000) if max_br > 100_000 else max_br
+                    link_up = p_st in ("up", "connected", "active", "1", "true") or (speed_mbps is not None and speed_mbps > 0)
+                    ptype = "sfp+" if max_mbps >= 10000 else "rj45"
+                    label = f"Port {pid.upper()}" + (f" ({max_mbps // 1000}G)" if max_mbps >= 2500 else "")
+                    physical_ports.append(
+                        PhysicalPort(
+                            id=pid,
+                            name=label,
+                            port_type=ptype,
+                            link_up=link_up,
+                            speed_mbps=speed_mbps if link_up else None,
+                        )
+                    )
+
             if isinstance(gw_phone, dict):
                 ph_st = str(gw_phone.get("status") or "").strip().lower()
                 ph_num = str(gw_phone.get("number") or "").strip()
@@ -810,10 +926,55 @@ class SfrBoxDriver(BaseBoxDriver):
                     )
                 )
 
+            if isinstance(gw_devices, list) and not hosts:
+                for dev_item in gw_devices:
+                    if not isinstance(dev_item, dict):
+                        continue
+                    mac = str(dev_item.get("mac_address") or "").strip().upper()
+                    if not mac:
+                        continue
+                    ip_obj = dev_item.get("ip_address") if isinstance(dev_item.get("ip_address"), dict) else {}
+                    v4_list = ip_obj.get("v4") if isinstance(ip_obj.get("v4"), list) else []
+                    ipv4 = str(v4_list[0]).strip() if v4_list and str(v4_list[0]).strip() else None
+                    lan_conn = dev_item.get("lan_connection") if isinstance(dev_item.get("lan_connection"), dict) else {}
+                    wifi_conn = lan_conn.get("wifi") if isinstance(lan_conn.get("wifi"), dict) else None
+                    if wifi_conn is not None:
+                        conn_type = "wifi"
+                        port_type = "wifi"
+                        raw_freq = str(wifi_conn.get("frequency") or "").strip()
+                        band_val = (
+                            "6GHz" if "6" in raw_freq
+                            else ("5GHz" if "5" in raw_freq else ("2.4GHz" if "2" in raw_freq else (raw_freq or None)))
+                        )
+                        sig_raw = wifi_conn.get("signal_strength")
+                        rssi = safe_int(sig_raw, 0) if sig_raw not in (None, "") else None
+                        if rssi == 0:
+                            rssi = None
+                    else:
+                        conn_type = "ethernet"
+                        port_type = "rj45"
+                        band_val = None
+                        rssi = None
+                    hosts.append(
+                        LanHost(
+                            mac=mac,
+                            hostname=str(dev_item.get("name") or mac).strip() or mac,
+                            ipv4=ipv4,
+                            active=bool(dev_item.get("active", False)),
+                            connection_type=conn_type,
+                            rssi_dbm=rssi,
+                            wifi_band=band_val,
+                            wifi_standard=wifi_std_label if conn_type == "wifi" else None,
+                            port_type=port_type,
+                            parent_node_id="gateway",
+                            parent_node_name=device.model_name,
+                        )
+                    )
+
         capabilities = BoxCapabilities(
             supports_wifi_toggle=need_auth,
-            supports_guest_wifi=False,
-            supports_guest_wifi_qr=False,
+            supports_guest_wifi=bool(wifi.guest_ssid is not None or wifi.guest_enabled),
+            supports_guest_wifi_qr=bool(wifi.guest_ssid),
             supports_led_toggle=False,
             supports_wps=False,
             supports_call_log=(voip_root is not None),
@@ -831,6 +992,7 @@ class SfrBoxDriver(BaseBoxDriver):
             supports_nat_rules=bool(nat_rules),
             supports_dhcp_static=bool(static_leases),
             supports_wifi_schedule=True,
+            supports_exposure_audit=(exposure is not None),
         )
 
         return BoxSnapshot(
@@ -846,6 +1008,7 @@ class SfrBoxDriver(BaseBoxDriver):
             nat_rules=nat_rules,
             dhcp_leases=static_leases,
             physical_ports=physical_ports,
+            exposure=exposure,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:

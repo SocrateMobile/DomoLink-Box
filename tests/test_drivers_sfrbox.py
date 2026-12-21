@@ -138,6 +138,31 @@ def test_sfr_box10_gwapi_enrichment() -> None:
             ],
         },
         "phone/info": {"number": "0123456789", "status": "registered", "handset": "1"},
+        "lan/wifi/power": {"enabled": True},
+        "lan/wifi/unified/configuration?network_type=PRIVATE": {"ssid": "SFR_BOX10", "enable": True},
+        "lan/wifi/unified/configuration?network_type=GUEST": {"ssid": "SFR_GUEST", "password": "guestpass", "enable": True},
+        "lan/management/configuration?lan_type=PRIVATE": {"ip_address": "192.168.1.1", "upnp": True},
+        "lan/ethernet/port": [
+            {"id": "eth1", "enabled": True, "status": "up", "current_bitrate": 10000, "max_bitrate": 10000},
+            {"id": "eth2", "enabled": True, "status": "up", "current_bitrate": 2500, "max_bitrate": 2500},
+        ],
+        "lan/connected_device": [
+            {
+                "name": "iPhone-Lbz",
+                "device_type": "phone",
+                "mac_address": "aa:11:22:33:44:55",
+                "active": True,
+                "ip_address": {"v4": ["192.168.1.25"]},
+                "lan_connection": {"wifi": {"ssid": "SFR_BOX10", "frequency": "6GHz", "signal_strength": "-52"}},
+            },
+            {
+                "name": "Serveur-HA",
+                "device_type": "pc",
+                "mac_address": "bb:11:22:33:44:55",
+                "active": True,
+                "ip_address": {"v4": ["192.168.1.10"]},
+            },
+        ],
     }
 
     async def fake_gwapi(path: str):
@@ -151,6 +176,10 @@ def test_sfr_box10_gwapi_enrichment() -> None:
     assert snap.device.model_name == "SFR Box 10+"
     assert snap.device.lan_ip == "192.168.1.1"
     assert snap.wifi.enabled is True
+    assert snap.wifi.ssid_primary == "SFR_BOX10"
+    assert snap.wifi.guest_enabled is True
+    assert snap.wifi.guest_ssid == "SFR_GUEST"
+    assert snap.wifi.guest_key == "guestpass"
     assert snap.wifi.bands_active == ["2.4GHz", "5GHz", "6GHz"]
     assert len(snap.wifi.radios) == 3
     assert snap.wifi.radios[2].width_mhz == 320
@@ -160,11 +189,17 @@ def test_sfr_box10_gwapi_enrichment() -> None:
     assert snap.line_diag.sfp_tx_power_dbm == 2.3
     assert snap.capabilities.supports_line_diagnostics is True
     assert snap.capabilities.supports_dhcp_static is True
+    assert snap.capabilities.supports_guest_wifi is True
+    assert snap.capabilities.supports_guest_wifi_qr is True
+    assert snap.exposure is not None and snap.exposure.upnp_enabled is True
     assert len(snap.dhcp_leases) == 1
     assert snap.dhcp_leases[0].hostname == "NAS"
-    assert len(snap.physical_ports) == 1
-    assert snap.physical_ports[0].port_type == "phone"
-    assert snap.physical_ports[0].link_up is True
+    assert len(snap.physical_ports) == 3  # 2 Ethernet + 1 Phone
+    assert snap.physical_ports[0].port_type == "sfp+" and snap.physical_ports[0].speed_mbps == 10000
+    assert snap.physical_ports[2].port_type == "phone" and snap.physical_ports[2].link_up is True
+    assert len(snap.hosts) == 2
+    assert snap.hosts[0].connection_type == "wifi" and snap.hosts[0].wifi_band == "6GHz" and snap.hosts[0].rssi_dbm == -52
+    assert snap.hosts[1].connection_type == "ethernet" and snap.hosts[1].ipv4 == "192.168.1.10"
 
 
 def test_sfr_auth_error_classification_and_cookie_forwarding() -> None:
