@@ -416,7 +416,7 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._draft[CONF_USE_HTTPS] = driver.use_https
             snap = await driver.async_fetch_snapshot()
         except BoxAuthError as err:
-            _LOGGER.warning(
+            _LOGGER.error(
                 "Échec d'authentification à la box (%s:%s) : %s", host, port, err
             )
             errors["base"] = "invalid_auth"
@@ -427,7 +427,7 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 description_placeholders=placeholders,
             )
         except (BoxDriverError, aiohttp.ClientError, socket.gaierror, ssl.SSLError) as err:
-            _LOGGER.warning("Échec de connexion à la box (%s:%s) : %s", host, port, err)
+            _LOGGER.error("Échec de connexion à la box (%s:%s) : %s", host, port, err)
             errors["base"] = _error_key_for_exception(err)
             return self.async_show_form(
                 step_id=step_id,

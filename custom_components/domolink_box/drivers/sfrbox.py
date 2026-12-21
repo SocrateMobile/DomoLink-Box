@@ -108,10 +108,28 @@ class SfrBoxDriver(BaseBoxDriver):
         self.username = username or "admin"
         self.password = password
         self.token: str | None = None
+        self._cookies: dict[str, str] = {}
         self._auth_lock = asyncio.Lock()
         self._prev_bytes_down: int | None = None
         self._prev_bytes_up: int | None = None
         self._prev_rate_ts: float | None = None
+
+    def _capture_cookies(self, resp: Any) -> None:
+        """Capture Set-Cookie session tokens returned by SFR HTTPD for /gwapi/ reuse."""
+        cookies = getattr(resp, "cookies", None)
+        if cookies:
+            for k, morsel in cookies.items():
+                val = str(getattr(morsel, "value", morsel))
+                if val:
+                    self._cookies[str(k)] = val
+        headers = getattr(resp, "headers", None)
+        if headers and hasattr(headers, "getall"):
+            for raw_cookie in headers.getall("Set-Cookie", []):
+                first_part = str(raw_cookie).split(";", 1)[0].strip()
+                if "=" in first_part:
+                    k, v = first_part.split("=", 1)
+                    if v.strip():
+                        self._cookies[k.strip()] = v.strip()
 
     async def _xml_call(
         self,
@@ -150,6 +168,7 @@ class SfrBoxDriver(BaseBoxDriver):
                         or ""
                     )
                 else:
+                    self._capture_cookies(resp)
                     raw = await resp.text()
         except Exception as err:
             raise classify_network_error(
@@ -166,6 +185,7 @@ class SfrBoxDriver(BaseBoxDriver):
                     ssl=False,
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as resp:
+                    self._capture_cookies(resp)
                     raw = await resp.text()
             except Exception as err:
                 raise classify_network_error(
@@ -190,9 +210,9 @@ class SfrBoxDriver(BaseBoxDriver):
             err_el = root.find("err")
             code = err_el.attrib.get("code", "") if err_el is not None else ""
             msg = err_el.attrib.get("msg", "API error") if err_el is not None else "API error"
-            # Codes 115 / 201 / 204 indicate invalid/expired/required auth token
-            if code in ("115", "201", "202", "204"):
-                if require_auth and retry_auth and self.password:
+            # Codes 115 / 201-206 or any auth.checkToken rejection indicate auth failure (112 = method not found)
+            if code in ("115", "201", "202", "203", "204", "205", "206") or api_method == "auth.checkToken":
+                if code in ("115", "201", "202", "204") and require_auth and retry_auth and self.password:
                     self.token = None
                     await self.async_authenticate()
                     return await self._xml_call(
@@ -222,11 +242,21 @@ class SfrBoxDriver(BaseBoxDriver):
             )
 
         digest = compute_sfr_auth_hash(raw_token, self.username, self.password, auth_method)
-        chk_root = await self._xml_call(
-            "auth.checkToken",
-            params={"token": raw_token, "hash": digest},
-            require_auth=False,
-        )
+        try:
+            chk_root = await self._xml_call(
+                "auth.checkToken",
+                params={"token": raw_token, "hash": digest},
+                require_auth=False,
+            )
+        except BoxAuthError:
+            # Some SFR Box 10+ / Box 8 firmwares report method="passwd" while accepting "all" (or vice versa)
+            alt_method = "all" if auth_method == "passwd" else "passwd"
+            alt_digest = compute_sfr_auth_hash(raw_token, self.username, self.password, alt_method)
+            chk_root = await self._xml_call(
+                "auth.checkToken",
+                params={"token": raw_token, "hash": alt_digest},
+                require_auth=False,
+            )
         chk_el = chk_root.find("auth")
         self.token = (chk_el.attrib.get("token") if chk_el is not None else None) or raw_token
 
@@ -273,10 +303,15 @@ class SfrBoxDriver(BaseBoxDriver):
     async def _optional_gwapi(self, path: str) -> dict[str, Any] | None:
         """Query SFR Box 10+ JSON /gwapi/ endpoint (best-effort, never raises on older boxes)."""
         clean = path.lstrip("/")
+        headers: dict[str, str] = {"Accept": "application/json, */*"}
+        if self._cookies:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
+        if self.token:
+            headers["X-Auth-Token"] = self.token
         try:
             async with self._session.get(
                 f"{self.base_url}/gwapi/{clean}",
-                headers={"Accept": "application/json"},
+                headers=headers,
                 ssl=False,
                 timeout=aiohttp.ClientTimeout(total=8),
             ) as resp:

@@ -166,3 +166,55 @@ def test_sfr_box10_gwapi_enrichment() -> None:
     assert snap.physical_ports[0].port_type == "phone"
     assert snap.physical_ports[0].link_up is True
 
+
+def test_sfr_auth_error_classification_and_cookie_forwarding() -> None:
+    """SFR auth.checkToken code 112 raises BoxAuthError (not cannot_connect), and Set-Cookie is forwarded to /gwapi/."""
+    import asyncio
+    import pytest
+    from custom_components.domolink_box.drivers.base import BoxAuthError
+
+    class _FakeResp:
+        def __init__(self, status: int, body: str, cookies=None) -> None:
+            self.status = status
+            self._body = body
+            self.cookies = cookies or {}
+            self.headers = {}
+
+        async def text(self) -> str:
+            return self._body
+
+        async def json(self, content_type=None):
+            import json
+            return json.loads(self._body)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    seen_headers: dict = {}
+
+    class _FakeSession:
+        def request(self, method: str, url: str, **kwargs):
+            m = (kwargs.get("params") or {}).get("method")
+            if m == "auth.getToken":
+                return _FakeResp(200, '<rsp stat="ok"><auth token="tok123" method="passwd"/></rsp>', cookies={"sid": "abc"})
+            return _FakeResp(200, '<rsp stat="fail"><err code="112" msg="Invalid login"/></rsp>')
+
+        def get(self, url: str, **kwargs):
+            seen_headers.update(kwargs.get("headers") or {})
+            return _FakeResp(200, '{"result":{"status":"SUCCESS"},"data":{"ok":true}}')
+
+    drv = SfrBoxDriver(_FakeSession(), host="192.168.1.1", password="wrong")  # type: ignore[arg-type]
+    with pytest.raises(BoxAuthError):
+        asyncio.run(drv.async_authenticate())
+    assert drv._cookies.get("sid") == "abc"
+
+    drv.token = "tok123"
+    data = asyncio.run(drv._optional_gwapi("device/info"))
+    assert data == {"ok": True}
+    assert "sid=abc" in seen_headers.get("Cookie", "")
+    assert seen_headers.get("X-Auth-Token") == "tok123"
+
+
