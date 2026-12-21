@@ -83,6 +83,14 @@ De plus, certaines box — notamment les **Bbox Bouygues** — renvoient une red
 3. **Certificats SSL auto-signés (HTTPS port 443)** :
    - DomoLink Box désactive automatiquement la vérification stricte des certificats SSL locaux pour tolérer les certificats auto-signés des box (Bbox HTTPS, Livebox récentes, SFR Box 8, Freebox HTTPS). Si vous obtenez une erreur `ssl_error`, vérifiez que le port (`443` en HTTPS, `80` en HTTP) correspond au protocole sélectionné.
 
+## 🙏 Remerciements & Contributeurs Communauté
+
+Un grand merci aux membres de la communauté **HACF** et **GitHub** qui contribuent à améliorer DomoLink Box grâce à leurs tests, captures et rapports détaillés :
+
+- **@bernardducommun** *(HACF)* — Rapport comparatif détaillé sur Freebox Pop (correction de la concurrence HTTP, retry automatique, tolérance aux erreurs transitoires, noms personnalisés des répéteurs et avertissements de dépréciation HA 2027).
+- **@Claude69** *(HACF)* — Remontée sur les débits Orange Livebox Fibre (FTTH) et calcul temps réel par compteurs d'octets.
+- **@Lbz** *(HACF)* — Diagnostics XML et retours terrain pour la prise en charge de la SFR Box 10+ (`BOX10H-SER-r0`).
+
 ## Licence
 
 MIT — © SocrateMobile
