@@ -83,3 +83,86 @@ def test_sfr_box8_http_to_https_redirect_on_192_168_0_1() -> None:
     assert root.attrib.get("stat") == "ok"
     assert drv.use_https is True
     assert drv.port == 443
+
+
+def test_sfr_box10_gwapi_enrichment() -> None:
+    """SFR Box 10+ (BOX10H-SER-r0) enriches Wi-Fi 7 tri-band, ONT optical Rx/Tx, DHCP leases & phone via /gwapi/."""
+    import asyncio
+    import xml.etree.ElementTree as ET
+    from unittest.mock import AsyncMock
+
+    drv = SfrBoxDriver(session=None, host="192.168.1.1")  # type: ignore[arg-type]
+
+    async def fake_xml(method: str, **kwargs):
+        if method == "system.getInfo":
+            return ET.fromstring(
+                '<rsp stat="ok"><system product_id="BOX10H-SER-r0" mac_addr="aa:bb:cc:dd:ee:ff" '
+                'net_infra="ftth" uptime="12345" version_mainfirmware="BOX10H-XbSP-1.10.8.7" temperature="56.1"/></rsp>'
+            )
+        if method == "wan.getInfo":
+            return ET.fromstring(
+                '<rsp stat="ok"><wan status="up" infra="ftth" ip_addr="84.1.2.3" ipv6_addr="2a02::1"/></rsp>'
+            )
+        if method == "ftth.getInfo":
+            return ET.fromstring('<rsp stat="ok"><ftth status="up" wanfibre="in"/></rsp>')
+        return None
+
+    gw_map = {
+        "device/info": {
+            "model_name": "SFR Box 10+",
+            "serial_number": "SN10",
+            "software_info": {"firmware_version": "BOX10H-XbSP-1.10.8.7"},
+        },
+        "wan/info": {
+            "internet_access": {"status": True},
+            "infra": "ftth",
+            "ip_address": {"v4": ["84.1.2.3"], "v6": ["2a02::1"]},
+        },
+        "ont/optical/info": {"rx": -18.4, "tx": 2.3},
+        "ont/status": {"status": "up"},
+        "lan/wifi/standard": {"standard": "7"},
+        "lan/wifi/radio/configuration?frequency=2.4GHz": {
+            "enable": True, "disabled_by_user": False, "channel": 6, "channel_bandwidth": "40MHz",
+        },
+        "lan/wifi/radio/configuration?frequency=5GHz": {
+            "enable": True, "disabled_by_user": False, "channel": 36, "channel_bandwidth": "160MHz",
+        },
+        "lan/wifi/radio/configuration?frequency=6GHz": {
+            "enable": True, "disabled_by_user": False, "channel": 69, "channel_bandwidth": "320MHz",
+        },
+        "lan/dhcp/v4/server/configuration?pool_type=PRIVATE": {
+            "enable": True,
+            "gateway": "192.168.1.1",
+            "static_address": [
+                {"enable": True, "ip_address": "192.168.1.50", "mac_address": "11:22:33:44:55:66", "device_name": "NAS", "comment": "Home"}
+            ],
+        },
+        "phone/info": {"number": "0123456789", "status": "registered", "handset": "1"},
+    }
+
+    async def fake_gwapi(path: str):
+        return gw_map.get(path)
+
+    drv._xml_call = AsyncMock(side_effect=fake_xml)  # type: ignore[method-assign]
+    drv._optional_xml = AsyncMock(side_effect=fake_xml)  # type: ignore[method-assign]
+    drv._optional_gwapi = AsyncMock(side_effect=fake_gwapi)  # type: ignore[method-assign]
+
+    snap = asyncio.run(drv.async_fetch_snapshot())
+    assert snap.device.model_name == "SFR Box 10+"
+    assert snap.device.lan_ip == "192.168.1.1"
+    assert snap.wifi.enabled is True
+    assert snap.wifi.bands_active == ["2.4GHz", "5GHz", "6GHz"]
+    assert len(snap.wifi.radios) == 3
+    assert snap.wifi.radios[2].width_mhz == 320
+    assert snap.wifi.radios[2].standard == "Wi-Fi 7"
+    assert snap.line_diag.sfp_present is True
+    assert snap.line_diag.sfp_rx_power_dbm == -18.4
+    assert snap.line_diag.sfp_tx_power_dbm == 2.3
+    assert snap.capabilities.supports_line_diagnostics is True
+    assert snap.capabilities.supports_dhcp_static is True
+    assert len(snap.dhcp_leases) == 1
+    assert snap.dhcp_leases[0].hostname == "NAS"
+    assert len(snap.physical_ports) == 1
+    assert snap.physical_ports[0].port_type == "phone"
+    assert snap.physical_ports[0].link_up is True
+

@@ -5,9 +5,11 @@ import asyncio
 import hashlib
 import hmac
 import json
+import re
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from typing import Any
 from urllib.parse import urlparse
 
 import aiohttp
@@ -21,12 +23,15 @@ from ..models import (
     CallEntry,
     LanHost,
     LineDiagnostics,
+    PhysicalPort,
     PlayerPowerState,
     PortForwardRule,
     RemoteCommand,
     RepeaterLinkType,
+    StaticDhcpLease,
     TvPlayer,
     WanStatus,
+    WifiRadioInfo,
     WifiRepeater,
     WifiStatus,
 )
@@ -264,6 +269,30 @@ class SfrBoxDriver(BaseBoxDriver):
             raise
         except BoxDriverError:
             return None
+
+    async def _optional_gwapi(self, path: str) -> dict[str, Any] | None:
+        """Query SFR Box 10+ JSON /gwapi/ endpoint (best-effort, never raises on older boxes)."""
+        clean = path.lstrip("/")
+        try:
+            async with self._session.get(
+                f"{self.base_url}/gwapi/{clean}",
+                headers={"Accept": "application/json"},
+                ssl=False,
+                timeout=aiohttp.ClientTimeout(total=8),
+            ) as resp:
+                if resp.status != 200:
+                    return None
+                payload = await resp.json(content_type=None)
+        except Exception:
+            return None
+
+        if not isinstance(payload, dict):
+            return None
+        res = payload.get("result")
+        if isinstance(res, dict) and str(res.get("status") or "").upper() != "SUCCESS":
+            return None
+        data = payload.get("data")
+        return data if isinstance(data, dict) else None
 
     async def _probe_sfr_stb(self, ip: str) -> bool:
         """Probe SFR STB7/STB8 WebSocket on port 7682 (2s timeout)."""
@@ -608,6 +637,144 @@ class SfrBoxDriver(BaseBoxDriver):
                     )
                 )
 
+        static_leases: list[StaticDhcpLease] = []
+        physical_ports: list[PhysicalPort] = []
+
+        # SFR Box 10+ (BOX10H-SER-r0, Wi-Fi 7) exposes modern JSON REST endpoints under /gwapi/
+        is_box10_candidate = "box10" in prod.lower() or (
+            wlan_root is None and lan_root is None and "ftth" in infra
+        )
+        if is_box10_candidate:
+            (
+                gw_dev,
+                gw_wan,
+                gw_opt,
+                gw_ont_st,
+                gw_wifi_std,
+                gw_r24,
+                gw_r5,
+                gw_r6,
+                gw_dhcp,
+                gw_phone,
+            ) = await asyncio.gather(
+                self._optional_gwapi("device/info"),
+                self._optional_gwapi("wan/info"),
+                self._optional_gwapi("ont/optical/info"),
+                self._optional_gwapi("ont/status"),
+                self._optional_gwapi("lan/wifi/standard"),
+                self._optional_gwapi("lan/wifi/radio/configuration?frequency=2.4GHz"),
+                self._optional_gwapi("lan/wifi/radio/configuration?frequency=5GHz"),
+                self._optional_gwapi("lan/wifi/radio/configuration?frequency=6GHz"),
+                self._optional_gwapi("lan/dhcp/v4/server/configuration?pool_type=PRIVATE"),
+                self._optional_gwapi("phone/info"),
+            )
+
+            if isinstance(gw_dev, dict):
+                gw_model = str(gw_dev.get("model_name") or "").strip()
+                if gw_model:
+                    device.model_name = gw_model if gw_model.lower().startswith("sfr") else f"SFR {gw_model}"
+                sw_info = gw_dev.get("software_info") if isinstance(gw_dev.get("software_info"), dict) else {}
+                gw_fw = str(sw_info.get("firmware_version") or "").strip()
+                if gw_fw:
+                    device.firmware_version = gw_fw
+                gw_sn = str(gw_dev.get("serial_number") or gw_dev.get("mac_address") or "").strip()
+                if gw_sn and device.serial_or_uid == "sfr":
+                    device.serial_or_uid = gw_sn
+
+            if isinstance(gw_wan, dict):
+                iac = gw_wan.get("internet_access") if isinstance(gw_wan.get("internet_access"), dict) else {}
+                if "status" in iac:
+                    wan.connected = bool(iac.get("status"))
+                gw_infra = str(gw_wan.get("infra") or "").lower()
+                if "ftth" in gw_infra or "pon" in gw_infra:
+                    wan.link_type = "ftth"
+                ip_obj = gw_wan.get("ip_address") if isinstance(gw_wan.get("ip_address"), dict) else {}
+                v4_list = ip_obj.get("v4") if isinstance(ip_obj.get("v4"), list) else []
+                v6_list = ip_obj.get("v6") if isinstance(ip_obj.get("v6"), list) else []
+                if not wan.ipv4_address and v4_list and str(v4_list[0]).strip():
+                    wan.ipv4_address = str(v4_list[0]).strip()
+                if not wan.ipv6_address and v6_list and str(v6_list[0]).strip():
+                    wan.ipv6_address = str(v6_list[0]).strip()
+
+            if isinstance(gw_opt, dict):
+                rx_val = gw_opt.get("rx")
+                tx_val = gw_opt.get("tx")
+                if rx_val is not None and safe_float(rx_val, 0.0) != 0.0:
+                    line_diag.sfp_rx_power_dbm = round(safe_float(rx_val), 2)
+                    line_diag.sfp_present = True
+                if tx_val is not None and safe_float(tx_val, 0.0) != 0.0:
+                    line_diag.sfp_tx_power_dbm = round(safe_float(tx_val), 2)
+                    line_diag.sfp_present = True
+            if isinstance(gw_ont_st, dict) and line_diag.sfp_present is None:
+                ont_st_s = str(gw_ont_st.get("status") or "").lower()
+                if ont_st_s in ("up", "online", "connected", "operational", "ok"):
+                    line_diag.sfp_present = True
+
+            wifi_std_label: str | None = None
+            if isinstance(gw_wifi_std, dict) and str(gw_wifi_std.get("standard") or "").strip():
+                wifi_std_label = f"Wi-Fi {str(gw_wifi_std['standard']).strip()}"
+
+            gw_radios: list[WifiRadioInfo] = []
+            gw_bands: list[str] = []
+            for band_lbl, r_cfg in (("2.4GHz", gw_r24), ("5GHz", gw_r5), ("6GHz", gw_r6)):
+                if not isinstance(r_cfg, dict):
+                    continue
+                is_en = bool(r_cfg.get("enable")) and not bool(r_cfg.get("disabled_by_user"))
+                if is_en:
+                    gw_bands.append(band_lbl)
+                ch = safe_int(r_cfg.get("channel"), 0) or None
+                bw_raw = str(r_cfg.get("channel_bandwidth") or "")
+                bw_match = re.search(r"(\d+)", bw_raw)
+                width_mhz = int(bw_match.group(1)) if bw_match else None
+                ops = r_cfg.get("operating_standards") if isinstance(r_cfg.get("operating_standards"), list) else []
+                std_str = wifi_std_label or (", ".join(str(x) for x in ops if x) or None)
+                if is_en or ch is not None:
+                    gw_radios.append(
+                        WifiRadioInfo(
+                            band=band_lbl,
+                            channel=ch,
+                            width_mhz=width_mhz,
+                            standard=std_str,
+                        )
+                    )
+            if gw_radios or gw_bands:
+                wifi.enabled = bool(gw_bands)
+                wifi.bands_active = gw_bands
+                wifi.radios = gw_radios
+
+            if isinstance(gw_dhcp, dict):
+                gw_lan_ip = str(gw_dhcp.get("gateway") or "").strip()
+                if gw_lan_ip and not device.lan_ip:
+                    device.lan_ip = gw_lan_ip
+                raw_statics = gw_dhcp.get("static_address") if isinstance(gw_dhcp.get("static_address"), list) else []
+                for st_item in raw_statics:
+                    if not isinstance(st_item, dict):
+                        continue
+                    smac = str(st_item.get("mac_address") or "").strip().upper()
+                    sip = str(st_item.get("ip_address") or "").strip()
+                    if smac and sip:
+                        static_leases.append(
+                            StaticDhcpLease(
+                                mac=smac,
+                                ip=sip,
+                                hostname=str(st_item.get("device_name") or "").strip(),
+                                comment=str(st_item.get("comment") or "").strip(),
+                            )
+                        )
+
+            if isinstance(gw_phone, dict):
+                ph_st = str(gw_phone.get("status") or "").strip().lower()
+                ph_num = str(gw_phone.get("number") or "").strip()
+                ph_up = ph_st in ("up", "ok", "registered", "active", "on", "ready", "connected") or bool(ph_num)
+                physical_ports.append(
+                    PhysicalPort(
+                        id="phone",
+                        name=f"Téléphone ({ph_num})" if ph_num else "Téléphone",
+                        port_type="phone",
+                        link_up=ph_up,
+                    )
+                )
+
         capabilities = BoxCapabilities(
             supports_wifi_toggle=need_auth,
             supports_guest_wifi=False,
@@ -621,8 +788,13 @@ class SfrBoxDriver(BaseBoxDriver):
             supports_player_remote=any(p.supports_remote for p in players),
             supports_repeater_reboot=False,
             supports_wol=True,
-            supports_line_diagnostics=(line_diag.dsl_noise_down_db is not None),
+            supports_line_diagnostics=(
+                line_diag.dsl_noise_down_db is not None
+                or line_diag.sfp_rx_power_dbm is not None
+                or line_diag.sfp_tx_power_dbm is not None
+            ),
             supports_nat_rules=bool(nat_rules),
+            supports_dhcp_static=bool(static_leases),
             supports_wifi_schedule=True,
         )
 
@@ -637,6 +809,8 @@ class SfrBoxDriver(BaseBoxDriver):
             players=players,
             line_diag=line_diag,
             nat_rules=nat_rules,
+            dhcp_leases=static_leases,
+            physical_ports=physical_ports,
         )
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
