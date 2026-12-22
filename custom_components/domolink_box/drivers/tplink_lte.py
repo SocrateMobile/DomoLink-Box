@@ -108,6 +108,7 @@ class TplinkLteDriver(BaseBoxDriver):
         self._aes_iv: bytes | None = None
         self._sysauth: str | None = None
         self._auth_lock = asyncio.Lock()
+        self._req_sem = asyncio.Semaphore(4)
 
     def _origin(self, use_https: bool, port: int) -> str:
         scheme = "https" if use_https else "http"
@@ -135,7 +136,7 @@ class TplinkLteDriver(BaseBoxDriver):
         for idx, (use_https, port) in enumerate(endpoints):
             url = f"{self._origin(use_https, port)}{path}"
             try:
-                async with self._session.post(
+                async with self._req_sem, self._session.post(
                     url,
                     params=params,
                     data=form_data or {},

@@ -168,9 +168,7 @@ class GlinetDriver(BaseBoxDriver):
     ) -> Any:
         try:
             return await self._rpc_call(method, extra_params)
-        except BoxAuthError:
-            raise
-        except (BoxDriverError, _GlinetSessionExpiredError):
+        except (BoxAuthError, BoxDriverError, _GlinetSessionExpiredError):
             return None
 
     async def async_authenticate(self) -> None:

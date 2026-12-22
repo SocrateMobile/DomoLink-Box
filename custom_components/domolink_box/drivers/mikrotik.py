@@ -1,6 +1,7 @@
 """MikroTik RouterOS v7 REST API (Chateau LTE12 / LTE18 / 5G ax) driver for DomoLink Box."""
 from __future__ import annotations
 
+import base64
 import json
 import re
 from typing import Any
@@ -73,8 +74,9 @@ class MikrotikDriver(BaseBoxDriver):
         self._lte_iface_id: str | None = None
         self._lte_iface_name: str = "lte1"
 
-    def _auth(self) -> aiohttp.BasicAuth:
-        return aiohttp.BasicAuth(self.username, self.password)
+    def _auth_header(self) -> dict[str, str]:
+        raw = f"{self.username}:{self.password}".encode("utf-8")
+        return {"Authorization": f"Basic {base64.b64encode(raw).decode('ascii')}"}
 
     async def _rest_request(
         self,
@@ -89,7 +91,7 @@ class MikrotikDriver(BaseBoxDriver):
                 method,
                 f"{self.base_url}{path}",
                 json=json_body,
-                auth=self._auth(),
+                headers=self._auth_header(),
                 ssl=False,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
@@ -117,9 +119,7 @@ class MikrotikDriver(BaseBoxDriver):
     async def _optional_get(self, path: str) -> Any:
         try:
             return await self._rest_request("GET", path)
-        except BoxAuthError:
-            raise
-        except BoxDriverError:
+        except (BoxAuthError, BoxDriverError):
             return None
 
     async def async_authenticate(self) -> None:

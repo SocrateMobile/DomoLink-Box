@@ -114,6 +114,7 @@ class SfrBoxDriver(BaseBoxDriver):
         self._cookies: dict[str, str] = {}
         self._auth_lock = asyncio.Lock()
         self._gwapi_auth_lock = asyncio.Lock()
+        self._req_sem = asyncio.Semaphore(4)
         self._prev_bytes_down: int | None = None
         self._prev_bytes_up: int | None = None
         self._prev_rate_ts: float | None = None
@@ -156,24 +157,25 @@ class SfrBoxDriver(BaseBoxDriver):
         redirect_location = ""
         raw = ""
         try:
-            async with self._session.request(
-                http_method,
-                f"{self.base_url}/api/1.0/",
-                params=query,
-                ssl=False,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status in (301, 302, 307, 308):
-                    resp_headers = getattr(resp, "headers", None) or {}
-                    redirect_location = str(
-                        resp_headers.get("Location")
-                        or resp_headers.get("location")
-                        or ""
-                    )
-                else:
-                    self._capture_cookies(resp)
-                    raw = await resp.text()
+            async with self._req_sem:
+                async with self._session.request(
+                    http_method,
+                    f"{self.base_url}/api/1.0/",
+                    params=query,
+                    ssl=False,
+                    allow_redirects=False,
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as resp:
+                    if resp.status in (301, 302, 307, 308):
+                        resp_headers = getattr(resp, "headers", None) or {}
+                        redirect_location = str(
+                            resp_headers.get("Location")
+                            or resp_headers.get("location")
+                            or ""
+                        )
+                    else:
+                        self._capture_cookies(resp)
+                        raw = await resp.text()
         except Exception as err:
             raise classify_network_error(
                 err, f"SFR Box [{api_method}] connection error"
@@ -308,9 +310,7 @@ class SfrBoxDriver(BaseBoxDriver):
     async def _optional_xml(self, api_method: str, *, require_auth: bool = False) -> ET.Element | None:
         try:
             return await self._xml_call(api_method, require_auth=require_auth)
-        except BoxAuthError:
-            raise
-        except BoxDriverError:
+        except (BoxAuthError, BoxDriverError):
             return None
 
     async def _authenticate_gwapi(self) -> bool:
@@ -363,25 +363,29 @@ class SfrBoxDriver(BaseBoxDriver):
         if self._cookies:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
         auth_tok = self._gwapi_token or self.token
+        used_gw_tok = self._gwapi_token
         if auth_tok:
             headers["Authorization"] = f"Bearer {auth_tok}"
             headers["X-Auth-Token"] = auth_tok
         try:
-            async with self._session.get(
-                f"{self.base_url}/gwapi/{clean}",
-                headers=headers,
-                ssl=False,
-                timeout=aiohttp.ClientTimeout(total=8),
-            ) as resp:
-                status = resp.status
-                if status in (401, 403) and retry_auth and self.password:
-                    self._gwapi_token = None
-                    if await self._authenticate_gwapi():
+            async with self._req_sem:
+                async with self._session.get(
+                    f"{self.base_url}/gwapi/{clean}",
+                    headers=headers,
+                    ssl=False,
+                    timeout=aiohttp.ClientTimeout(total=8),
+                ) as resp:
+                    status = resp.status
+                    if status in (401, 403) and retry_auth and self.password:
+                        # Avoid thundering-herd re-login when parallel /gwapi/ calls expire together
+                        if self._gwapi_token == used_gw_tok:
+                            self._gwapi_token = None
+                            if not await self._authenticate_gwapi():
+                                return None
                         return await self._optional_gwapi(path, retry_auth=False)
-                    return None
-                if status != 200:
-                    return None
-                payload = await resp.json(content_type=None)
+                    if status != 200:
+                        return None
+                    payload = await resp.json(content_type=None)
         except Exception:
             return None
 
@@ -928,7 +932,7 @@ class SfrBoxDriver(BaseBoxDriver):
                     max_mbps = (max_br // 1_000_000) if max_br > 100_000 else max_br
                     link_up = p_st in ("up", "connected", "active", "1", "true") or (speed_mbps is not None and speed_mbps > 0)
                     ptype = "sfp+" if max_mbps >= 10000 else "rj45"
-                    label = f"Port {pid.upper()}" + (f" ({max_mbps // 1000}G)" if max_mbps >= 2500 else "")
+                    label = f"Port {pid.upper()}" + (f" ({max_mbps / 1000:g}G)" if max_mbps >= 2500 else "")
                     physical_ports.append(
                         PhysicalPort(
                             id=pid,
@@ -1072,5 +1076,26 @@ class SfrBoxDriver(BaseBoxDriver):
             raise classify_network_error(err, "SFR TV remote control failed") from err
 
     async def async_reboot(self) -> None:
-        """Trigger SFR Box reboot."""
+        """Trigger SFR Box reboot (XML /api/1.0/ on NB6-Box8, or /gwapi/device/reboot on Box 10+)."""
+        if self._use_gwapi_only:
+            if not self._gwapi_token and self.password:
+                await self._authenticate_gwapi()
+            headers: dict[str, str] = {"Accept": "application/json, */*"}
+            if self._cookies:
+                headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
+            if self._gwapi_token:
+                headers["Authorization"] = f"Bearer {self._gwapi_token}"
+                headers["X-Auth-Token"] = self._gwapi_token
+            try:
+                async with self._session.post(
+                    f"{self.base_url}/gwapi/device/reboot",
+                    headers=headers,
+                    ssl=False,
+                    timeout=aiohttp.ClientTimeout(total=10),
+                ) as resp:
+                    if resp.status < 400:
+                        return
+            except Exception as err:
+                raise classify_network_error(err, "SFR Box 10+ /gwapi/device/reboot failed") from err
+            raise BoxUnsupportedActionError("SFR Box 10+ reboot endpoint not available")
         await self._xml_call("system.reboot", http_method="POST", require_auth=True)

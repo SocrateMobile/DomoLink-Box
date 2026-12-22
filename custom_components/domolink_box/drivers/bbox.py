@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import json
+import logging
 from typing import Any
 from urllib.parse import urlparse
 
 import aiohttp
+
+_LOGGER = logging.getLogger(__name__)
 
 from ..const import OP_BBOX
 from ..models import (
@@ -93,7 +97,9 @@ class BboxDriver(BaseBoxDriver):
         self.password = password
         self._cookies: dict[str, str] = {}
         self._authenticated = False
+        self._auth_generation: int = 0
         self._auth_lock = asyncio.Lock()
+        self._req_sem = asyncio.Semaphore(4)
 
     async def _authenticate_once(self) -> None:
         """Attempt a single Bbox login against current (use_https, port)."""
@@ -151,6 +157,7 @@ class BboxDriver(BaseBoxDriver):
         if status not in (200, 204):
             raise BoxAuthError(f"Bbox rejected admin password (HTTP {status})")
         self._authenticated = True
+        self._auth_generation += 1
 
     async def async_authenticate(self) -> None:
         """Authenticate against POST /api/v1/login with HTTP/HTTPS fallback."""
@@ -198,48 +205,73 @@ class BboxDriver(BaseBoxDriver):
             await self.async_authenticate()
 
         url = f"{self.base_url}/api/v1/{path.lstrip('/')}"
-        try:
-            async with self._session.request(
-                method,
-                url,
-                data=data,
-                params=params,
-                cookies=self._cookies or None,
-                ssl=False,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                status = resp.status
-                if status == 401 and require_auth:
-                    if retry_auth:
-                        self._authenticated = False
-                        await self.async_authenticate()
-                        return await self._api_request(
-                            method,
-                            path,
-                            data=data,
-                            params=params,
-                            require_auth=True,
-                            retry_auth=False,
-                        )
-                    raise BoxAuthError(f"Bbox unauthorized on {path}")
+        max_attempts = 2 if method.upper() == "GET" else 1
+        status = 0
 
-                if status >= 400:
-                    raise BoxDriverError(f"Bbox HTTP {status} on {method} {path}")
+        for attempt in range(max_attempts):
+            used_gen = self._auth_generation
+            try:
+                async with self._req_sem:
+                    async with self._session.request(
+                        method,
+                        url,
+                        data=data,
+                        params=params,
+                        cookies=self._cookies or None,
+                        ssl=False,
+                        timeout=aiohttp.ClientTimeout(total=15),
+                    ) as resp:
+                        status = resp.status
+                        if status == 401 and require_auth:
+                            if retry_auth:
+                                # Prevent thundering-herd re-login when parallel calls hit 401 together
+                                if self._auth_generation == used_gen:
+                                    self._authenticated = False
+                                    await self.async_authenticate()
+                                return await self._api_request(
+                                    method,
+                                    path,
+                                    data=data,
+                                    params=params,
+                                    require_auth=True,
+                                    retry_auth=False,
+                                )
+                            raise BoxAuthError(f"Bbox unauthorized on {path}")
 
-                if status == 204:
-                    return {}
-                return await resp.json(content_type=None)
-        except (BoxAuthError, BoxDriverError):
-            raise
-        except Exception as err:
-            raise classify_network_error(err, f"Bbox [{method} {path}] error") from err
+                        if status >= 500 and attempt < max_attempts - 1:
+                            _LOGGER.debug("Bbox [%s %s] HTTP %s, retrying once", method, path, status)
+                            await asyncio.sleep(0.35)
+                            continue
+
+                        if status >= 400:
+                            raise BoxDriverError(f"Bbox HTTP {status} on {method} {path}")
+
+                        if status == 204:
+                            return {}
+                        text_fn = getattr(resp, "text", None)
+                        raw_text: Any = await text_fn() if callable(text_fn) else None
+                        if isinstance(raw_text, str):
+                            if not raw_text.strip():
+                                raise ValueError(f"empty body (HTTP {status})")
+                            return json.loads(raw_text)
+                        return await resp.json(content_type=None)
+            except (BoxAuthError, BoxDriverError):
+                raise
+            except (json.JSONDecodeError, ValueError, aiohttp.ClientError, TimeoutError) as err:
+                if attempt < max_attempts - 1:
+                    _LOGGER.debug("Bbox [%s %s] transient failure (HTTP %s), retrying: %s", method, path, status, err)
+                    await asyncio.sleep(0.35)
+                    continue
+                raise classify_network_error(err, f"Bbox [{method} {path}] error (HTTP {status or 'n/a'})") from err
+            except Exception as err:
+                raise classify_network_error(err, f"Bbox [{method} {path}] error") from err
+
+        return {}
 
     async def _optional_get(self, path: str) -> dict[str, Any]:
         try:
             return _unwrap_bbox(await self._api_request("GET", path))
-        except BoxAuthError:
-            raise
-        except BoxDriverError:
+        except (BoxAuthError, BoxDriverError):
             return {}
 
     async def _fetch_btoken_params(self) -> dict[str, str] | None:

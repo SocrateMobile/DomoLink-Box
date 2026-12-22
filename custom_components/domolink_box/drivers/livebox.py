@@ -3,11 +3,15 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import json
+import logging
 import time
 from typing import Any
 from urllib.parse import urlparse
 
 import aiohttp
+
+_LOGGER = logging.getLogger(__name__)
 
 from ..const import OP_LIVEBOX
 from ..models import (
@@ -88,6 +92,7 @@ class LiveboxDriver(BaseBoxDriver):
         self.context_id: str | None = None
         self._cookies: dict[str, str] = {}
         self._auth_lock = asyncio.Lock()
+        self._req_sem = asyncio.Semaphore(4)
         self._last_topology_ts: float = 0.0
         self._cached_topology: dict[str, Any] = {}
         self._prev_rx_bytes: int | None = None
@@ -225,38 +230,86 @@ class LiveboxDriver(BaseBoxDriver):
         if not self.context_id:
             await self.async_authenticate()
 
-        headers = {
-            "Content-Type": "application/x-sah-ws-4-call+json",
-            "X-Context": self.context_id or "",
-            "Authorization": f"X-Sah {self.context_id}",
-            "Accept": "application/json",
-        }
-        if self._cookies:
-            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
+        used_ctx = self.context_id
         payload = {
             "service": service,
             "method": method,
             "parameters": parameters or {},
         }
-        try:
-            async with self._session.post(
-                f"{self.base_url}/ws",
-                json=payload,
-                headers=headers,
-                ssl=False,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                status_code = resp.status
-                data = await resp.json(content_type=None)
-        except Exception as err:
+        status_code = 0
+        data: Any = None
+        last_err: Exception | None = None
+
+        for attempt in range(2):
+            headers = {
+                "Content-Type": "application/x-sah-ws-4-call+json",
+                "X-Context": self.context_id or "",
+                "Authorization": f"X-Sah {self.context_id}",
+                "Accept": "application/json",
+            }
+            if self._cookies:
+                headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
+            used_ctx = self.context_id
+            try:
+                async with self._req_sem:
+                    async with self._session.post(
+                        f"{self.base_url}/ws",
+                        json=payload,
+                        headers=headers,
+                        ssl=False,
+                        timeout=aiohttp.ClientTimeout(total=15),
+                    ) as resp:
+                        status_code = resp.status
+                        text_fn = getattr(resp, "text", None)
+                        raw_text: Any = await text_fn() if callable(text_fn) else None
+                        if isinstance(raw_text, str):
+                            if not raw_text.strip():
+                                raise ValueError(f"empty body (HTTP {status_code})")
+                            data = json.loads(raw_text)
+                        else:
+                            data = await resp.json(content_type=None)
+                if status_code >= 500 and attempt == 0:
+                    _LOGGER.debug(
+                        "Livebox /ws [%s:%s] returned HTTP %s, retrying once",
+                        service,
+                        method,
+                        status_code,
+                    )
+                    await asyncio.sleep(0.35)
+                    continue
+                last_err = None
+                break
+            except (json.JSONDecodeError, ValueError, aiohttp.ClientError, TimeoutError) as err:
+                last_err = err
+                if attempt == 0:
+                    _LOGGER.debug(
+                        "Livebox /ws [%s:%s] transient failure (HTTP %s), retrying: %s",
+                        service,
+                        method,
+                        status_code,
+                        err,
+                    )
+                    await asyncio.sleep(0.35)
+                    continue
+                raise classify_network_error(
+                    err, f"Livebox /ws [{service}:{method}] failed (HTTP {status_code or 'n/a'})"
+                ) from err
+            except Exception as err:
+                raise classify_network_error(
+                    err, f"Livebox /ws [{service}:{method}] failed"
+                ) from err
+
+        if last_err is not None:
             raise classify_network_error(
-                err, f"Livebox /ws [{service}:{method}] failed"
-            ) from err
+                last_err, f"Livebox /ws [{service}:{method}] failed"
+            ) from last_err
 
         if status_code in (401, 403):
             if retry_auth:
-                self.context_id = None
-                await self.async_authenticate()
+                # Prevent thundering-herd re-login when parallel calls expire simultaneously
+                if self.context_id == used_ctx:
+                    self.context_id = None
+                    await self.async_authenticate()
                 return await self._ws_call(service, method, parameters, retry_auth=False)
             raise BoxAuthError(f"Livebox unauthorized on {service}:{method}")
 
@@ -267,8 +320,9 @@ class LiveboxDriver(BaseBoxDriver):
         if errors and retry_auth:
             blob = str(errors).lower()
             if "permission" in blob or "context" in blob or "unauthorized" in blob:
-                self.context_id = None
-                await self.async_authenticate()
+                if self.context_id == used_ctx:
+                    self.context_id = None
+                    await self.async_authenticate()
                 return await self._ws_call(service, method, parameters, retry_auth=False)
 
         return data
@@ -278,9 +332,7 @@ class LiveboxDriver(BaseBoxDriver):
     ) -> dict[str, Any]:
         try:
             return await self._ws_call(service, method, parameters)
-        except BoxAuthError:
-            raise
-        except BoxDriverError:
+        except (BoxAuthError, BoxDriverError):
             return {}
 
     async def _probe_stb_status(self, ip: str) -> dict[str, Any]:

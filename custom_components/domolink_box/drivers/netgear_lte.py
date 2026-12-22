@@ -61,6 +61,7 @@ class NetgearLteDriver(BaseBoxDriver):
         self._session_id: str | None = None
         self._soap_authed: bool = False
         self._auth_lock = asyncio.Lock()
+        self._req_sem = asyncio.Semaphore(4)
 
     def _alternate_endpoints(self) -> list[tuple[bool, int]]:
         """Include Netgear Orbi LBR20 SOAP port 5000 alongside HTTP 80 and HTTPS 443."""
@@ -95,7 +96,7 @@ class NetgearLteDriver(BaseBoxDriver):
         for idx, (use_https, port) in enumerate(endpoints):
             url = f"{self._origin(use_https, port)}{path}"
             try:
-                async with self._session.request(
+                async with self._req_sem, self._session.request(
                     method,
                     url,
                     data=data,

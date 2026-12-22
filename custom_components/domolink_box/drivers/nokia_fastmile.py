@@ -55,6 +55,7 @@ class NokiaFastmileDriver(BaseBoxDriver):
         self._authenticated = False
         self._sid: str | None = None
         self._auth_lock = asyncio.Lock()
+        self._req_sem = asyncio.Semaphore(4)
 
     def _origin(self, use_https: bool, port: int) -> str:
         scheme = "https" if use_https else "http"
@@ -85,7 +86,7 @@ class NokiaFastmileDriver(BaseBoxDriver):
         for idx, (use_https, port) in enumerate(endpoints):
             url = f"{self._origin(use_https, port)}/{endpoint.lstrip('/')}"
             try:
-                async with self._session.request(
+                async with self._req_sem, self._session.request(
                     method,
                     url,
                     data=data,

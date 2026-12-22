@@ -162,9 +162,7 @@ class TeltonikaDriver(BaseBoxDriver):
     async def _optional_get(self, path: str) -> dict[str, Any] | None:
         try:
             return await self._api_request("GET", path)
-        except BoxAuthError:
-            raise
-        except BoxDriverError:
+        except (BoxAuthError, BoxDriverError):
             return None
 
     async def async_fetch_snapshot(self) -> BoxSnapshot:

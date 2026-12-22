@@ -114,3 +114,52 @@ def test_livebox_ftth_rate_computed_from_byte_counters() -> None:
     assert snap2.wan.rate_down_kbps == pytest.approx(1000.0, rel=0.05)
     assert snap2.wan.rate_up_kbps == pytest.approx(200.0, rel=0.05)
 
+
+def test_livebox_optional_403_does_not_abort_snapshot_and_retries_empty_body() -> None:
+    """Optional 403 on secondary Livebox service returns {} without breaking snapshot; empty body is retried."""
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+
+    class _Resp:
+        def __init__(self, status: int, body: str) -> None:
+            self.status = status
+            self._body = body
+
+        async def text(self) -> str:
+            return self._body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    attempts = {"empty": 0}
+
+    class _Sess:
+        def post(self, url: str, **kwargs):
+            svc = (kwargs.get("json") or {}).get("service")
+            if svc == "Firewall":
+                return _Resp(403, '{"status": null}')
+            if svc == "DeviceInfo":
+                attempts["empty"] += 1
+                if attempts["empty"] == 1:
+                    return _Resp(200, "")
+                return _Resp(200, json.dumps({"status": {"ProductClass": "Livebox 7"}}))
+            return _Resp(200, '{"status": {}}')
+
+    drv = LiveboxDriver(_Sess(), password="pw")  # type: ignore[arg-type]
+    drv.context_id = "ctx-ok"
+
+    # Empty body on DeviceInfo is retried cleanly
+    res = asyncio.run(drv._ws_call("DeviceInfo", "get"))
+    assert attempts["empty"] == 2
+    assert res["status"]["ProductClass"] == "Livebox 7"
+
+    # Optional 403 returns {} without raising BoxAuthError
+    drv.async_authenticate = AsyncMock()  # type: ignore[method-assign]
+    fw = asyncio.run(drv._optional_ws("Firewall", "getPortForwarding"))
+    assert fw == {}
+
+

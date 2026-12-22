@@ -196,6 +196,7 @@ def test_sfr_box10_gwapi_enrichment() -> None:
     assert snap.dhcp_leases[0].hostname == "NAS"
     assert len(snap.physical_ports) == 3  # 2 Ethernet + 1 Phone
     assert snap.physical_ports[0].port_type == "sfp+" and snap.physical_ports[0].speed_mbps == 10000
+    assert snap.physical_ports[1].name == "Port ETH2 (2.5G)"
     assert snap.physical_ports[2].port_type == "phone" and snap.physical_ports[2].link_up is True
     assert len(snap.hosts) == 2
     assert snap.hosts[0].connection_type == "wifi" and snap.hosts[0].wifi_band == "6GHz" and snap.hosts[0].rssi_dbm == -52

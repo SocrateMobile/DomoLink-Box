@@ -156,7 +156,7 @@ class FreeboxDriver(BaseBoxDriver):
                 ssl=False,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
-                data = await resp.json()
+                data = await resp.json(content_type=None)
         except Exception as err:
             raise classify_network_error(err, "Freebox authorize request failed") from err
 
@@ -217,7 +217,7 @@ class FreeboxDriver(BaseBoxDriver):
                 ssl=False,
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
-                data = await resp.json()
+                data = await resp.json(content_type=None)
         except Exception as err:
             raise classify_network_error(err, "Freebox track check failed") from err
 
@@ -405,8 +405,10 @@ class FreeboxDriver(BaseBoxDriver):
             code = str(data.get("error_code") or "")
             if code in ("auth_required", "invalid_token"):
                 if code == "auth_required" and require_auth and retry_auth:
-                    self.session_token = None
-                    await self.async_authenticate()
+                    used_tok = headers.get("X-Fbx-App-Auth")
+                    if self.session_token == used_tok:
+                        self.session_token = None
+                        await self.async_authenticate()
                     return await self._raw_request(
                         method,
                         path,
@@ -430,9 +432,7 @@ class FreeboxDriver(BaseBoxDriver):
         try:
             resp = await self._raw_request("GET", path)
             return resp.get("result")
-        except BoxAuthError:
-            raise
-        except BoxDriverError:
+        except (BoxAuthError, BoxDriverError):
             return None
 
     async def async_fetch_snapshot(self) -> BoxSnapshot:

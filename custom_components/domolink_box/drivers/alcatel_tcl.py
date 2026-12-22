@@ -76,6 +76,7 @@ class AlcatelTclDriver(BaseBoxDriver):
         self._token: str | None = None
         self._rpc_id: int = 0
         self._auth_lock = asyncio.Lock()
+        self._req_sem = asyncio.Semaphore(4)
 
     def _next_id(self) -> str:
         self._rpc_id += 1
@@ -114,7 +115,7 @@ class AlcatelTclDriver(BaseBoxDriver):
             )
             url = f"{origin}/jrd/webapi"
             try:
-                async with self._session.post(
+                async with self._req_sem, self._session.post(
                     url,
                     json=payload,
                     headers=self._headers(),
