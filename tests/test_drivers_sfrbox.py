@@ -253,3 +253,45 @@ def test_sfr_auth_error_classification_and_cookie_forwarding() -> None:
     assert seen_headers.get("X-Auth-Token") == "tok123"
 
 
+def test_sfr_box10_xml_116_falls_back_to_gwapi_login() -> None:
+    """When SFR Box 10+ rejects legacy XML auth.checkToken with code 116, driver falls back to POST /gwapi/auth/login."""
+    import asyncio
+    import json
+
+    class _FakeResp:
+        def __init__(self, status: int, body: str) -> None:
+            self.status = status
+            self._body = body
+            self.cookies = {}
+            self.headers = {}
+
+        async def text(self) -> str:
+            return self._body
+
+        async def json(self, content_type=None):
+            return json.loads(self._body)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    class _Box10Session:
+        def request(self, method: str, url: str, **kwargs):
+            m = (kwargs.get("params") or {}).get("method")
+            if m == "auth.getToken":
+                return _FakeResp(200, '<rsp stat="ok"><auth token="tok123" method="passwd"/></rsp>')
+            return _FakeResp(200, '<rsp stat="fail"><err code="116" msg="Invalid authentification"/></rsp>')
+
+        def post(self, url: str, **kwargs):
+            assert url.endswith("/gwapi/auth/login")
+            return _FakeResp(200, '{"result":{"status":"SUCCESS"},"data":{"token":"gw_jwt_123"}}')
+
+    drv = SfrBoxDriver(_Box10Session(), host="192.168.1.1", password="admin_password")  # type: ignore[arg-type]
+    asyncio.run(drv.async_authenticate())
+    assert drv._use_gwapi_only is True
+    assert drv._gwapi_token == "gw_jwt_123"
+
+
+

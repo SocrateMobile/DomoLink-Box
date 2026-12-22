@@ -110,6 +110,7 @@ class SfrBoxDriver(BaseBoxDriver):
         self.password = password
         self.token: str | None = None
         self._gwapi_token: str | None = None
+        self._use_gwapi_only: bool = False
         self._cookies: dict[str, str] = {}
         self._auth_lock = asyncio.Lock()
         self._gwapi_auth_lock = asyncio.Lock()
@@ -251,15 +252,24 @@ class SfrBoxDriver(BaseBoxDriver):
                 params={"token": raw_token, "hash": digest},
                 require_auth=False,
             )
-        except BoxAuthError:
-            # Some SFR Box 10+ / Box 8 firmwares report method="passwd" while accepting "all" (or vice versa)
+        except BoxAuthError as first_auth_err:
+            # Some SFR Box 8 firmwares report method="passwd" while accepting "all" (or vice versa)
             alt_method = "all" if auth_method == "passwd" else "passwd"
             alt_digest = compute_sfr_auth_hash(raw_token, self.username, self.password, alt_method)
-            chk_root = await self._xml_call(
-                "auth.checkToken",
-                params={"token": raw_token, "hash": alt_digest},
-                require_auth=False,
-            )
+            try:
+                chk_root = await self._xml_call(
+                    "auth.checkToken",
+                    params={"token": raw_token, "hash": alt_digest},
+                    require_auth=False,
+                )
+            except BoxAuthError:
+                # SFR Box 10+ (BOX10H-SER-r0) rejects legacy XML auth.checkToken (error 116)
+                # and authenticates via POST /gwapi/auth/login instead.
+                if await self._authenticate_gwapi():
+                    self._use_gwapi_only = True
+                    self.token = None
+                    return
+                raise first_auth_err
         chk_el = chk_root.find("auth")
         self.token = (chk_el.attrib.get("token") if chk_el is not None else None) or raw_token
 
@@ -399,21 +409,37 @@ class SfrBoxDriver(BaseBoxDriver):
 
     async def async_fetch_snapshot(self) -> BoxSnapshot:
         """Fetch SFR Box state across XML methods and normalize into BoxSnapshot."""
-        need_auth = bool(self.password)
-        sys_root, wan_root, ftth_root, dsl_root, wlan_root, lan_root, voip_root, nat_root, lan_info_root, ddns_root = (
-            await asyncio.gather(
-                self._xml_call("system.getInfo", require_auth=False),
-                self._xml_call("wan.getInfo", require_auth=False),
-                self._optional_xml("ftth.getInfo", require_auth=False),
-                self._optional_xml("dsl.getInfo", require_auth=False),
+        need_auth = bool(self.password) and not self._use_gwapi_only
+        xml_tasks = [
+            self._xml_call("system.getInfo", require_auth=False),
+            self._xml_call("wan.getInfo", require_auth=False),
+            self._optional_xml("ftth.getInfo", require_auth=False),
+            self._optional_xml("dsl.getInfo", require_auth=False),
+            self._optional_xml("lan.getInfo", require_auth=False),
+        ]
+        if self._use_gwapi_only:
+            sys_root, wan_root, ftth_root, dsl_root, lan_info_root = await asyncio.gather(*xml_tasks)
+            wlan_root = lan_root = voip_root = nat_root = ddns_root = None
+        else:
+            (
+                sys_root,
+                wan_root,
+                ftth_root,
+                dsl_root,
+                lan_info_root,
+                wlan_root,
+                lan_root,
+                voip_root,
+                nat_root,
+                ddns_root,
+            ) = await asyncio.gather(
+                *xml_tasks,
                 self._optional_xml("wlan.getInfo", require_auth=need_auth),
                 self._optional_xml("lan.getHostsList", require_auth=need_auth),
                 self._optional_xml("voip.getCallhistoryList", require_auth=need_auth),
                 self._optional_xml("nat.getRules", require_auth=need_auth),
-                self._optional_xml("lan.getInfo", require_auth=False),
                 self._optional_xml("ddns.getInfo", require_auth=need_auth),
             )
-        )
 
         sys_el = sys_root.find("system")
         sys_attr = sys_el.attrib if sys_el is not None else {}
