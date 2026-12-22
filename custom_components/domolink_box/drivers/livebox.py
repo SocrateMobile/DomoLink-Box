@@ -93,7 +93,7 @@ class LiveboxDriver(BaseBoxDriver):
         self._cookies: dict[str, str] = {}
         self._auth_lock = asyncio.Lock()
         self._req_sem = asyncio.Semaphore(4)
-        self._last_topology_ts: float = 0.0
+        self._last_topology_ts: float | None = None
         self._cached_topology: dict[str, Any] = {}
         self._prev_rx_bytes: int | None = None
         self._prev_tx_bytes: int | None = None
@@ -251,13 +251,14 @@ class LiveboxDriver(BaseBoxDriver):
                 headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
             used_ctx = self.context_id
             try:
+                req_timeout = 25 if service == "TopologyDiagnostics" else 15
                 async with self._req_sem:
                     async with self._session.post(
                         f"{self.base_url}/ws",
                         json=payload,
                         headers=headers,
                         ssl=False,
-                        timeout=aiohttp.ClientTimeout(total=15),
+                        timeout=aiohttp.ClientTimeout(total=req_timeout),
                     ) as resp:
                         status_code = resp.status
                         text_fn = getattr(resp, "text", None)
@@ -354,7 +355,7 @@ class LiveboxDriver(BaseBoxDriver):
     async def async_fetch_snapshot(self) -> BoxSnapshot:
         """Fetch Livebox state across sysbus services and build BoxSnapshot."""
         now = time.monotonic()
-        need_topology = (now - self._last_topology_ts) >= 300.0
+        need_topology = self._last_topology_ts is None or (now - self._last_topology_ts) >= 300.0
         coros = [
             self._ws_call("DeviceInfo", "get"),
             self._optional_ws("NMC", "getWANStatus"),
@@ -376,7 +377,7 @@ class LiveboxDriver(BaseBoxDriver):
         ]
         if need_topology:
             coros.append(
-                self._optional_ws("TopologyDiagnostics", "buildTopology", {"SendXmlFile": False})
+                self._optional_ws("TopologyDiagnostics", "buildTopology", {"SendXmlFile": "false"})
             )
 
         results = await asyncio.gather(*coros)
@@ -758,32 +759,53 @@ class LiveboxDriver(BaseBoxDriver):
                     seen_stb_macs.add(mac)
                     stb_candidates.append(item)
 
-        # Map client MAC -> parent repeater using TopologyDiagnostics tree + Devices:get Children/Master
+        # Map client MAC -> parent repeater (and Wi-Fi band) using TopologyDiagnostics tree + Devices:get
         client_to_rep: dict[str, WifiRepeater] = {}
+        client_to_band: dict[str, str] = {}
+        rep_by_name = {r.name.upper(): r for r in repeaters if r.name}
 
-        def _walk_topology(node: Any, current_rep: WifiRepeater | None) -> None:
+        def _walk_topology(node: Any, current_rep: WifiRepeater | None, current_band: str | None) -> None:
             if isinstance(node, list):
                 for el in node:
-                    _walk_topology(el, current_rep)
+                    _walk_topology(el, current_rep, current_band)
                 return
             if not isinstance(node, dict):
                 return
             n_mac = str(node.get("PhysAddress") or node.get("MACAddress") or node.get("Key") or "").upper()
             n_key = str(node.get("Key") or "").upper()
-            n_rep = rep_alias_to_rep.get(n_mac) or rep_alias_to_rep.get(n_key)
+            n_name = str(node.get("Name") or "").upper()
+            n_tags = str(node.get("Tags") or "").lower()
+            next_band = current_band
+            raw_band = str(node.get("OperatingFrequencyBand") or "").strip()
+            if raw_band:
+                next_band = (
+                    "6GHz" if "6" in raw_band
+                    else ("5GHz" if "5" in raw_band else ("2.4GHz" if "2" in raw_band else raw_band))
+                )
+            elif "interface" in n_tags and str(node.get("InterfaceType") or "").lower() == "ethernet":
+                next_band = None
+
+            n_rep = rep_alias_to_rep.get(n_mac) or rep_alias_to_rep.get(n_key) or rep_by_name.get(n_name)
             if n_rep is not None:
                 next_rep = n_rep
+                next_band = None
             else:
                 next_rep = current_rep
-                if current_rep is not None and n_mac and ":" in n_mac and n_mac != current_rep.mac:
-                    client_to_rep[n_mac] = current_rep
+                if n_mac and ":" in n_mac:
+                    if current_rep is not None and n_mac != current_rep.mac:
+                        client_to_rep[n_mac] = current_rep
+                    if next_band:
+                        client_to_band[n_mac] = next_band
             for child_key in ("Children", "children", "Devices", "devices", "Stations", "stations"):
                 sub = node.get(child_key)
                 if sub:
-                    _walk_topology(sub, next_rep)
+                    _walk_topology(sub, next_rep, next_band)
 
         if isinstance(self._cached_topology, dict) and self._cached_topology:
-            _walk_topology(self._cached_topology.get("status") or self._cached_topology.get("data") or self._cached_topology, None)
+            topo_root = self._cached_topology.get("status")
+            if not topo_root:
+                topo_root = self._cached_topology.get("data") or self._cached_topology
+            _walk_topology(topo_root, None, None)
 
         # Also map from Devices:get Master / Layer2Interface (including BSSID ±offset matching)
         for item in merged_items:
@@ -810,6 +832,8 @@ class LiveboxDriver(BaseBoxDriver):
                 host.parent_node_id = "gateway"
                 host.parent_node_name = device.model_name
                 continue
+            if not host.wifi_band and host.mac in client_to_band:
+                host.wifi_band = client_to_band[host.mac]
             parent_rep = client_to_rep.get(host.mac)
             if parent_rep is not None:
                 host.parent_node_id = parent_rep.id

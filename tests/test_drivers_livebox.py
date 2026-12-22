@@ -208,6 +208,7 @@ def test_livebox_maps_clients_to_wifi6_repeaters_via_topology_and_bssid() -> Non
                 ]
             }
         if service == "TopologyDiagnostics" and method == "buildTopology":
+            assert params == {"SendXmlFile": "false"}
             return {
                 "status": [
                     {
@@ -217,7 +218,14 @@ def test_livebox_maps_clients_to_wifi6_repeaters_via_topology_and_bssid() -> Non
                                 "Key": "2C:08:23:21:27:A0",
                                 "PhysAddress": "2C:08:23:21:27:A0",
                                 "Children": [
-                                    {"Key": "AA:BB:CC:DD:EE:01", "PhysAddress": "AA:BB:CC:DD:EE:01"}
+                                    {
+                                        "Key": "wl0",
+                                        "Tags": "interface",
+                                        "OperatingFrequencyBand": "5GHz",
+                                        "Children": [
+                                            {"Key": "AA:BB:CC:DD:EE:01", "PhysAddress": "AA:BB:CC:DD:EE:01"}
+                                        ],
+                                    }
                                 ],
                             }
                         ],
@@ -236,6 +244,7 @@ def test_livebox_maps_clients_to_wifi6_repeaters_via_topology_and_bssid() -> Non
     by_mac = {h.mac: h for h in snap.hosts}
     assert by_mac["AA:BB:CC:DD:EE:01"].parent_node_id == "2c08232127a0"
     assert by_mac["AA:BB:CC:DD:EE:01"].parent_node_name == "repeteurwifi6-27A0"
+    assert by_mac["AA:BB:CC:DD:EE:01"].wifi_band == "5GHz"
     assert by_mac["AA:BB:CC:DD:EE:02"].parent_node_id == "2c08232127a0"
     assert by_mac["AA:BB:CC:DD:EE:02"].parent_node_name == "repeteurwifi6-27A0"
 
