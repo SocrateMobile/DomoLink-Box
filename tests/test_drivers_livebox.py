@@ -163,3 +163,81 @@ def test_livebox_optional_403_does_not_abort_snapshot_and_retries_empty_body() -
     assert fw == {}
 
 
+def test_livebox_maps_clients_to_wifi6_repeaters_via_topology_and_bssid() -> None:
+    """Livebox Wi-Fi 6 repeaters attach clients from TopologyDiagnostics tree and BSSID prefix matching."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    drv = LiveboxDriver(session=None, password="secret")  # type: ignore[arg-type]
+    drv.context_id = "ctx-1"
+
+    async def fake_ws(service: str, method: str, params=None, **kwargs):
+        if service == "DeviceInfo":
+            return {"status": {"ProductClass": "Livebox 6", "SoftwareVersion": "1.0", "SerialNumber": "LB6", "UpTime": 1000}}
+        if service == "NMC" and method == "getWANStatus":
+            return {"data": {"WanState": "up", "LinkType": "gpon", "IPAddress": "80.1.2.3"}}
+        if service == "Devices" and method == "get":
+            return {
+                "status": [
+                    {
+                        "Key": "2C:08:23:21:27:A0",
+                        "PhysAddress": "2C:08:23:21:27:A0",
+                        "Name": "repeteurwifi6-27A0",
+                        "ProductClass": "WIFI6REPSERCOMM",
+                        "InterfaceType": "Ethernet",
+                        "Active": True,
+                        "IPAddress": "192.168.1.16",
+                    },
+                    {
+                        "Key": "AA:BB:CC:DD:EE:01",
+                        "PhysAddress": "AA:BB:CC:DD:EE:01",
+                        "Name": "iPhone-Salon",
+                        "InterfaceType": "802.11",
+                        "Active": True,
+                        "IPAddress": "192.168.1.50",
+                    },
+                    {
+                        "Key": "AA:BB:CC:DD:EE:02",
+                        "PhysAddress": "AA:BB:CC:DD:EE:02",
+                        "Name": "TV-Chambre",
+                        "InterfaceType": "802.11",
+                        "Active": True,
+                        "IPAddress": "192.168.1.51",
+                        "Master": "2C:08:23:21:27:A4",  # Repeater Wi-Fi BSSID (+4 offset)
+                    },
+                ]
+            }
+        if service == "TopologyDiagnostics" and method == "buildTopology":
+            return {
+                "status": [
+                    {
+                        "Key": "gateway",
+                        "Children": [
+                            {
+                                "Key": "2C:08:23:21:27:A0",
+                                "PhysAddress": "2C:08:23:21:27:A0",
+                                "Children": [
+                                    {"Key": "AA:BB:CC:DD:EE:01", "PhysAddress": "AA:BB:CC:DD:EE:01"}
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        return {"status": {}}
+
+    drv._ws_call = AsyncMock(side_effect=fake_ws)  # type: ignore[method-assign]
+    snap = asyncio.run(drv.async_fetch_snapshot())
+
+    assert len(snap.repeaters) == 1
+    rep = snap.repeaters[0]
+    assert rep.id == "2c08232127a0"
+    assert rep.connected_clients == 2
+    by_mac = {h.mac: h for h in snap.hosts}
+    assert by_mac["AA:BB:CC:DD:EE:01"].parent_node_id == "2c08232127a0"
+    assert by_mac["AA:BB:CC:DD:EE:01"].parent_node_name == "repeteurwifi6-27A0"
+    assert by_mac["AA:BB:CC:DD:EE:02"].parent_node_id == "2c08232127a0"
+    assert by_mac["AA:BB:CC:DD:EE:02"].parent_node_name == "repeteurwifi6-27A0"
+
+
+

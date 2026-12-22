@@ -707,11 +707,8 @@ class LiveboxDriver(BaseBoxDriver):
         stb_candidates: list[dict[str, Any]] = []
         seen_rep_macs: set[str] = set()
         seen_stb_macs: set[str] = set()
-        clients_per_master: dict[str, int] = {}
-        for item in merged_items:
-            master = str(item.get("Master") or "").upper()
-            if master and item.get("Active"):
-                clients_per_master[master] = clients_per_master.get(master, 0) + 1
+        rep_by_mac: dict[str, WifiRepeater] = {}
+        rep_alias_to_rep: dict[str, WifiRepeater] = {}
 
         for item in merged_items:
             mac = str(item.get("PhysAddress") or item.get("Key") or "").upper()
@@ -732,24 +729,107 @@ class LiveboxDriver(BaseBoxDriver):
                     link_t: RepeaterLinkType = (
                         "ethernet" if "eth" in itype else ("wifi" if ("802.11" in itype or "wifi" in itype or "wlan" in itype) else "unknown")
                     )
-                    repeaters.append(
-                        WifiRepeater(
-                            id=mac.replace(":", "").lower(),
-                            name=str(item.get("Name") or item.get("HostName") or "Répéteur Wi-Fi Orange"),
-                            model=str(item.get("ProductClass") or item.get("DeviceType") or "Répéteur Wi-Fi Orange"),
-                            mac=mac,
-                            ipv4=ip,
-                            online=active,
-                            link_type=link_t,
-                            signal_dbm=safe_int(item.get("SignalStrength"), 0) or None,
-                            connected_clients=clients_per_master.get(mac),
-                            firmware_version=str(item.get("SoftwareVersion") or "") or None,
-                        )
+                    rep_obj = WifiRepeater(
+                        id=mac.replace(":", "").lower(),
+                        name=str(item.get("Name") or item.get("HostName") or "Répéteur Wi-Fi Orange"),
+                        model=str(item.get("ProductClass") or item.get("DeviceType") or "Répéteur Wi-Fi Orange"),
+                        mac=mac,
+                        ipv4=ip,
+                        online=active,
+                        link_type=link_t,
+                        signal_dbm=safe_int(item.get("SignalStrength"), 0) or None,
+                        connected_clients=0,
+                        firmware_version=str(item.get("SoftwareVersion") or "") or None,
                     )
+                    repeaters.append(rep_obj)
+                    rep_by_mac[mac] = rep_obj
+                    rep_alias_to_rep[mac] = rep_obj
+                    key_raw = str(item.get("Key") or "").upper()
+                    if key_raw:
+                        rep_alias_to_rep[key_raw] = rep_obj
+                    # Also index any sub-interface / BSSID Children exposed under the repeater
+                    for child in (item.get("Children") or []) if isinstance(item.get("Children"), list) else []:
+                        if isinstance(child, dict):
+                            for ck in (child.get("Key"), child.get("PhysAddress"), child.get("Name")):
+                                if ck:
+                                    rep_alias_to_rep[str(ck).upper()] = rep_obj
             elif any(k in tags_str or k in ptype or k in name_str or k in vendor for k in ("stb", "decodeur", "décodeur", "tvuhd", "whd", "iwm")):
                 if mac not in seen_stb_macs:
                     seen_stb_macs.add(mac)
                     stb_candidates.append(item)
+
+        # Map client MAC -> parent repeater using TopologyDiagnostics tree + Devices:get Children/Master
+        client_to_rep: dict[str, WifiRepeater] = {}
+
+        def _walk_topology(node: Any, current_rep: WifiRepeater | None) -> None:
+            if isinstance(node, list):
+                for el in node:
+                    _walk_topology(el, current_rep)
+                return
+            if not isinstance(node, dict):
+                return
+            n_mac = str(node.get("PhysAddress") or node.get("MACAddress") or node.get("Key") or "").upper()
+            n_key = str(node.get("Key") or "").upper()
+            n_rep = rep_alias_to_rep.get(n_mac) or rep_alias_to_rep.get(n_key)
+            if n_rep is not None:
+                next_rep = n_rep
+            else:
+                next_rep = current_rep
+                if current_rep is not None and n_mac and ":" in n_mac and n_mac != current_rep.mac:
+                    client_to_rep[n_mac] = current_rep
+            for child_key in ("Children", "children", "Devices", "devices", "Stations", "stations"):
+                sub = node.get(child_key)
+                if sub:
+                    _walk_topology(sub, next_rep)
+
+        if isinstance(self._cached_topology, dict) and self._cached_topology:
+            _walk_topology(self._cached_topology.get("status") or self._cached_topology.get("data") or self._cached_topology, None)
+
+        # Also map from Devices:get Master / Layer2Interface (including BSSID ±offset matching)
+        for item in merged_items:
+            c_mac = str(item.get("PhysAddress") or item.get("Key") or "").upper()
+            if not c_mac or c_mac in rep_by_mac or c_mac in client_to_rep:
+                continue
+            master = str(item.get("Master") or "").upper()
+            l2 = str(item.get("Layer2Interface") or "").upper()
+            matched_rep = rep_alias_to_rep.get(master) or rep_alias_to_rep.get(l2)
+            if matched_rep is None and master and ":" in master:
+                # Orange Wi-Fi 6 repeaters often use a BSSID sharing the first 5 octets of the repeater MAC
+                m_prefix = master.rsplit(":", 1)[0]
+                for r_mac, r_obj in rep_by_mac.items():
+                    if r_mac.rsplit(":", 1)[0] == m_prefix:
+                        matched_rep = r_obj
+                        break
+            if matched_rep is not None:
+                client_to_rep[c_mac] = matched_rep
+
+        # Apply resolved repeater parenthood onto LanHost items and compute active client counts
+        active_per_rep: dict[str, int] = {r.id: 0 for r in repeaters}
+        for host in hosts:
+            if host.mac in rep_by_mac:
+                host.parent_node_id = "gateway"
+                host.parent_node_name = device.model_name
+                continue
+            parent_rep = client_to_rep.get(host.mac)
+            if parent_rep is not None:
+                host.parent_node_id = parent_rep.id
+                host.parent_node_name = parent_rep.name
+                if host.active:
+                    active_per_rep[parent_rep.id] = active_per_rep.get(parent_rep.id, 0) + 1
+            elif host.parent_node_id and host.parent_node_id != "gateway":
+                # Resolve name if Master already matched a repeater ID directly
+                rep_match = next((r for r in repeaters if r.id == host.parent_node_id), None)
+                if rep_match is not None:
+                    host.parent_node_name = rep_match.name
+                    if host.active:
+                        active_per_rep[rep_match.id] = active_per_rep.get(rep_match.id, 0) + 1
+                else:
+                    # Unknown non-repeater Master (e.g. gateway internal interface): attach to gateway
+                    host.parent_node_id = "gateway"
+                    host.parent_node_name = device.model_name
+
+        for rep in repeaters:
+            rep.connected_clients = active_per_rep.get(rep.id, 0)
 
         stb_probes = await asyncio.gather(
             *[

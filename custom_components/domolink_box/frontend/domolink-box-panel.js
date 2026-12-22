@@ -168,7 +168,7 @@ function _renderRateBar(rateKbps, maxKbps, color) {
     <div style="margin-top:8px;">
       <div style="display:flex;justify-content:space-between;font-size:11px;color:#8b949e;margin-bottom:4px;">
         <span>Utilisation</span>
-        <strong style="color:#e6edf3;">${pct} %</strong>
+        <strong style="color:var(--text);">${pct} %</strong>
       </div>
       <div style="height:6px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;">
         <div style="height:100%;width:${pct}%;background:${color};border-radius:999px;transition:width 0.3s ease;"></div>
@@ -2046,7 +2046,7 @@ class DomoLinkBoxPanel extends HTMLElement {
           <div class="card clickable-card" id="card-open-box-modal" title="Cliquer pour voir les appareils connectés directement à la box">
             <div class="kpi-label">Réseau Local & Système</div>
             <div class="kpi-val">${onlineHosts} <span style="font-size:15px;font-weight:500;color:#8b949e">/ ${hosts.length} appareils</span></div>
-            <div class="kpi-meta">Wi-Fi Box : <strong style="color:#e6edf3">${directWifiHosts}</strong> • RJ45/SFP Box : <strong style="color:#e6edf3">${directEthHosts}</strong> • Répéteurs : <strong style="color:#e6edf3">${repeaterClients}</strong></div>
+            <div class="kpi-meta">Wi-Fi Box : <strong style="color:var(--text)">${directWifiHosts}</strong> • RJ45/SFP Box : <strong style="color:var(--text)">${directEthHosts}</strong> • Répéteurs : <strong style="color:var(--text)">${repeaterClients}</strong></div>
             <div class="kpi-meta">Uptime : ${_escapeHtml(_formatUptime(dev.uptime_seconds))}${
               dev.cpu_temp_c !== null && dev.cpu_temp_c !== undefined
                 ? ` • Temp : ${_escapeHtml(dev.cpu_temp_c)}°C`
@@ -2071,7 +2071,7 @@ class DomoLinkBoxPanel extends HTMLElement {
                 : ""
             }${
               dev.last_reboot_reason
-                ? ` • Dernier reboot : <strong style="color:#e6edf3">${_escapeHtml(dev.last_reboot_reason)}</strong>`
+                ? ` • Dernier reboot : <strong style="color:var(--text)">${_escapeHtml(dev.last_reboot_reason)}</strong>`
                 : ""
             }</div>
             ${
@@ -2123,7 +2123,7 @@ class DomoLinkBoxPanel extends HTMLElement {
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
               <div>
                 <div class="kpi-label">Ping / Latence & Diagnostic</div>
-                <div style="font-size:20px;font-weight:700;margin-top:4px;color:#f0f6fc;">
+                <div style="font-size:20px;font-weight:700;margin-top:4px;color:var(--text);">
                   ${curPing !== null ? `${_escapeHtml(curPing.toFixed(1))} ms` : "—"} ${pingBadge}
                 </div>
               </div>
@@ -2134,9 +2134,9 @@ class DomoLinkBoxPanel extends HTMLElement {
               ${
                 hasOptic
                   ? `<div>
-                      Optique RX : <strong style="color:#e6edf3">${_escapeHtml(lineDiag.sfp_rx_power_dbm)} dBm</strong>${
+                      Optique RX : <strong style="color:var(--text)">${_escapeHtml(lineDiag.sfp_rx_power_dbm)} dBm</strong>${
                         lineDiag.sfp_tx_power_dbm !== null && lineDiag.sfp_tx_power_dbm !== undefined
-                          ? ` • TX : <strong style="color:#e6edf3">${_escapeHtml(lineDiag.sfp_tx_power_dbm)} dBm</strong>`
+                          ? ` • TX : <strong style="color:var(--text)">${_escapeHtml(lineDiag.sfp_tx_power_dbm)} dBm</strong>`
                           : ""
                       }
                       <span class="qual-row">
@@ -2152,7 +2152,7 @@ class DomoLinkBoxPanel extends HTMLElement {
                     </div>`
                   : hasDsl
                     ? `<div>
-                        Marge DSL : <strong style="color:#e6edf3">${_escapeHtml(lineDiag.dsl_noise_down_db)} dB</strong> • Atténuation : ${_escapeHtml(lineDiag.dsl_attn_down_db ?? "—")} dB
+                        Marge DSL : <strong style="color:var(--text)">${_escapeHtml(lineDiag.dsl_noise_down_db)} dB</strong> • Atténuation : ${_escapeHtml(lineDiag.dsl_attn_down_db ?? "—")} dB
                         <span class="qual-row">
                           <span class="qual-badge" style="color:${dslQual.color};">${_escapeHtml(dslQual.label)}</span>
                           <span class="qual-bar-track"><span class="qual-bar-fill" style="width:${dslQual.pct}%;background:${dslQual.color};"></span></span>
@@ -2173,30 +2173,30 @@ class DomoLinkBoxPanel extends HTMLElement {
                             }
                           </div>
                           <div>
-                            Opérateur : <strong style="color:#e6edf3">${_escapeHtml(cellular.operator_name || cellular.plmn || "—")}</strong>${
+                            Opérateur : <strong style="color:var(--text)">${_escapeHtml(cellular.operator_name || cellular.plmn || "—")}</strong>${
                               cellular.operator_name && cellular.plmn ? ` (${_escapeHtml(cellular.plmn)})` : ""
                             }${
-                              cellular.band ? ` • Bande : <strong style="color:#e6edf3">${_escapeHtml(cellular.band)}</strong>` : ""
+                              cellular.band ? ` • Bande : <strong style="color:var(--text)">${_escapeHtml(cellular.band)}</strong>` : ""
                             }
                           </div>
                           <div>
-                            RSRP : <strong style="color:#e6edf3">${cellular.rsrp_dbm !== null && cellular.rsrp_dbm !== undefined ? `${_escapeHtml(cellular.rsrp_dbm)} dBm` : "—"}</strong>
-                            • RSRQ : <strong style="color:#e6edf3">${cellular.rsrq_db !== null && cellular.rsrq_db !== undefined ? `${_escapeHtml(cellular.rsrq_db)} dB` : "—"}</strong>
-                            • SINR : <strong style="color:#e6edf3">${cellular.sinr_db !== null && cellular.sinr_db !== undefined ? `${_escapeHtml(cellular.sinr_db)} dB` : "—"}</strong>
+                            RSRP : <strong style="color:var(--text)">${cellular.rsrp_dbm !== null && cellular.rsrp_dbm !== undefined ? `${_escapeHtml(cellular.rsrp_dbm)} dBm` : "—"}</strong>
+                            • RSRQ : <strong style="color:var(--text)">${cellular.rsrq_db !== null && cellular.rsrq_db !== undefined ? `${_escapeHtml(cellular.rsrq_db)} dB` : "—"}</strong>
+                            • SINR : <strong style="color:var(--text)">${cellular.sinr_db !== null && cellular.sinr_db !== undefined ? `${_escapeHtml(cellular.sinr_db)} dB` : "—"}</strong>
                           </div>
                           ${
                             (cellular.nr_rsrp_dbm !== null && cellular.nr_rsrp_dbm !== undefined) ||
                             (cellular.nr_sinr_db !== null && cellular.nr_sinr_db !== undefined)
                               ? `<div>
-                                  5G NR RSRP : <strong style="color:#e6edf3">${cellular.nr_rsrp_dbm !== null && cellular.nr_rsrp_dbm !== undefined ? `${_escapeHtml(cellular.nr_rsrp_dbm)} dBm` : "—"}</strong>
-                                  • 5G NR SINR : <strong style="color:#e6edf3">${cellular.nr_sinr_db !== null && cellular.nr_sinr_db !== undefined ? `${_escapeHtml(cellular.nr_sinr_db)} dB` : "—"}</strong>
+                                  5G NR RSRP : <strong style="color:var(--text)">${cellular.nr_rsrp_dbm !== null && cellular.nr_rsrp_dbm !== undefined ? `${_escapeHtml(cellular.nr_rsrp_dbm)} dBm` : "—"}</strong>
+                                  • 5G NR SINR : <strong style="color:var(--text)">${cellular.nr_sinr_db !== null && cellular.nr_sinr_db !== undefined ? `${_escapeHtml(cellular.nr_sinr_db)} dB` : "—"}</strong>
                                 </div>`
                               : ""
                           }
                           <div>
-                            SIM : <strong style="color:#e6edf3">${_escapeHtml(cellular.sim_status || "—")}</strong>${
+                            SIM : <strong style="color:var(--text)">${_escapeHtml(cellular.sim_status || "—")}</strong>${
                               cellular.data_used_month_bytes !== null && cellular.data_used_month_bytes !== undefined
-                                ? ` • Data mensuelle : <strong style="color:#e6edf3">${_escapeHtml(_formatBytesGb(cellular.data_used_month_bytes))}</strong>`
+                                ? ` • Data mensuelle : <strong style="color:var(--text)">${_escapeHtml(_formatBytesGb(cellular.data_used_month_bytes))}</strong>`
                                 : ""
                             }
                           </div>
@@ -2459,7 +2459,7 @@ class DomoLinkBoxPanel extends HTMLElement {
                 </div>
                 <div class="kpi-meta">
                   ${r.signal_dbm !== null && r.signal_dbm !== undefined ? `Signal : ${_escapeHtml(r.signal_dbm)} dBm • ` : ""}
-                  ${r.connected_clients !== null && r.connected_clients !== undefined ? `Clients : <strong style="color:#e6edf3">${_escapeHtml(r.connected_clients)}</strong>` : ""}
+                  ${r.connected_clients !== null && r.connected_clients !== undefined ? `Clients : <strong style="color:var(--text)">${_escapeHtml(r.connected_clients)}</strong>` : ""}
                   • <span style="color:var(--accent)">Voir les appareils ↗</span>
                 </div>
                 ${
