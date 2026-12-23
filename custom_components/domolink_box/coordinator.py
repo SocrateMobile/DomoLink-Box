@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict, fields
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import logging
 import time
 from typing import Any
@@ -206,6 +206,12 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
     def _resolve_parent_device_id(self) -> str | None:
         """Resolve Home Assistant device registry ID for the parent box (HA 2026.8+ via_device_id)."""
         try:
+            if hasattr(dr, "async_get_device_id_by_identifier"):
+                return dr.async_get_device_id_by_identifier(
+                    self.hass,
+                    identifier=(DOMAIN, self.unique_box_id),
+                    config_entry_id=self.entry.entry_id,
+                )
             dev_reg = dr.async_get(self.hass)
             parent = dev_reg.async_get_device(identifiers={(DOMAIN, self.unique_box_id)})
             return parent.id if parent is not None else None
@@ -972,37 +978,63 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             )
             return []
 
-        disabled_ids: list[str] = []
-        for rule in snap.nat_rules:
-            if not rule.enabled:
-                continue
-            if rule_filter == "tagged" and "[shield]" not in rule.comment.lower():
-                continue
-            try:
-                await self.driver.async_set_nat_rule_enabled(rule.id, False)
-                disabled_ids.append(rule.id)
-            except Exception as err:
-                _LOGGER.warning("Shield failed to disable NAT rule %s: %s", rule.id, err)
-                self._fire_shield_event(
-                    locked=False, reason=reason, rule_ids=disabled_ids, error=str(err)
-                )
-                return disabled_ids
+        target_rules = [
+            rule
+            for rule in snap.nat_rules
+            if rule.enabled
+            and (rule_filter != "tagged" or "[shield]" in rule.comment.lower())
+        ]
+        if not target_rules:
+            _LOGGER.warning(
+                "Shield lockdown skipped on %s: no active NAT rules match filter '%s'",
+                self.operator,
+                rule_filter,
+            )
+            self._fire_shield_event(
+                locked=False, reason=reason, rule_ids=[], error="no_matching_rules"
+            )
+            return []
 
         until_iso: str | None = None
         if duration_minutes and duration_minutes > 0:
             until_iso = (
                 datetime.now(timezone.utc) + timedelta(minutes=int(duration_minutes))
             ).isoformat()
-            self._schedule_shield_release(float(duration_minutes) * 60.0)
 
+        # Persist target rule IDs BEFORE disabling them so release always knows what to restore
+        target_ids = [rule.id for rule in target_rules]
         await self.store.async_set_shield_snapshot(
             {
                 "locked": True,
-                "rule_ids": disabled_ids,
+                "rule_ids": target_ids,
                 "reason": reason,
                 "until": until_iso,
             }
         )
+
+        disabled_ids: list[str] = []
+        for rule in target_rules:
+            try:
+                await self.driver.async_set_nat_rule_enabled(rule.id, False)
+                disabled_ids.append(rule.id)
+            except Exception as err:
+                _LOGGER.warning("Shield failed to disable NAT rule %s: %s", rule.id, err)
+                await self.store.async_set_shield_snapshot(
+                    {
+                        "locked": bool(disabled_ids),
+                        "rule_ids": disabled_ids,
+                        "reason": reason,
+                        "until": until_iso if disabled_ids else None,
+                    }
+                )
+                self._fire_shield_event(
+                    locked=bool(disabled_ids), reason=reason, rule_ids=disabled_ids, error=str(err)
+                )
+                return disabled_ids
+
+        if duration_minutes and duration_minutes > 0:
+            self._schedule_shield_release(float(duration_minutes) * 60.0)
+
         self._fire_shield_event(
             locked=True, reason=reason, rule_ids=disabled_ids, until=until_iso
         )

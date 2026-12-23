@@ -198,6 +198,7 @@ class CallEntry:
     number: str
     contact_name: str | None = None
     duration_seconds: int = 0
+    is_new: bool = True
 
 
 @dataclass(slots=True)
@@ -536,8 +537,8 @@ class BoxSnapshot:
 
     @property
     def missed_calls_count(self) -> int:
-        """Count missed calls in call log."""
-        return sum(1 for c in self.calls if c.direction == "missed")
+        """Count unread missed calls in call log."""
+        return sum(1 for c in self.calls if c.direction == "missed" and c.is_new)
 
     @property
     def online_repeaters_count(self) -> int:

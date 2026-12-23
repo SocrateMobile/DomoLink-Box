@@ -729,7 +729,7 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
         connection: websocket_api.ActiveConnection,
         msg: dict[str, Any],
     ) -> None:
-        coords = _find_target_coordinators(hass, msg.get("entry_id"))
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
         if not coords:
             connection.send_error(msg["id"], "not_found", "No configured DomoLink Box entry")
             return
@@ -753,7 +753,7 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
         connection: websocket_api.ActiveConnection,
         msg: dict[str, Any],
     ) -> None:
-        coords = _find_target_coordinators(hass, msg.get("entry_id"))
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
         if not coords:
             connection.send_error(msg["id"], "not_found", "No configured DomoLink Box entry")
             return

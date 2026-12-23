@@ -117,6 +117,7 @@ class FreeboxDriver(BaseBoxDriver):
         self._auth_lock = asyncio.Lock()
         # Limit concurrent requests so Freebox Pop/Mini embedded HTTP server never drops sockets
         self._req_sem = asyncio.Semaphore(4)
+        self._last_wifi_enabled: bool | None = None
 
     def _api_url(self, path: str) -> str:
         clean = path.lstrip("/")
@@ -574,8 +575,14 @@ class FreeboxDriver(BaseBoxDriver):
             bytes_up_total=safe_int(conn.get("bytes_up")) if conn.get("bytes_up") is not None else None,
         )
 
-        # Wi-Fi parsing
-        wifi_enabled = bool((wifi_cfg or {}).get("enabled", False)) if isinstance(wifi_cfg, dict) else False
+        # Wi-Fi parsing (preserve last known state if optional wifi/config/ temporarily fails)
+        if isinstance(wifi_cfg, dict) and "enabled" in wifi_cfg:
+            wifi_enabled = bool(wifi_cfg.get("enabled", False))
+            self._last_wifi_enabled = wifi_enabled
+        elif self._last_wifi_enabled is not None:
+            wifi_enabled = self._last_wifi_enabled
+        else:
+            wifi_enabled = False
         ssid_primary: str | None = None
         bands: list[str] = []
         if isinstance(wifi_bss, list):
@@ -735,6 +742,7 @@ class FreeboxDriver(BaseBoxDriver):
                         number=str(c.get("number") or "Inconnu"),
                         contact_name=str(c.get("name") or "") or None,
                         duration_seconds=safe_int(c.get("duration")),
+                        is_new=bool(c.get("new", True)),
                     )
                 )
 
@@ -970,7 +978,7 @@ class FreeboxDriver(BaseBoxDriver):
             line_diag.sfp_rx_power_dbm = round(rx_dbm, 2) if rx_dbm > -90000 else None
             line_diag.sfp_tx_power_dbm = round(tx_dbm, 2) if tx_dbm > -90000 else None
 
-        if isinstance(xdsl_raw, dict):
+        if isinstance(xdsl_raw, dict) and link_type != "ftth":
             down_b = xdsl_raw.get("down") if isinstance(xdsl_raw.get("down"), dict) else {}
             up_b = xdsl_raw.get("up") if isinstance(xdsl_raw.get("up"), dict) else {}
             if down_b.get("snr") is not None:
@@ -1059,7 +1067,7 @@ class FreeboxDriver(BaseBoxDriver):
                         disk_type=dtype,
                         total_bytes=safe_int(dk.get("total_bytes")),
                         used_bytes=used_b,
-                        temp_c=round(temp_v, 1) if temp_v > -50 else None,
+                        temp_c=round(temp_v, 1) if temp_v > 0 else None,
                         state=str(dk.get("state") or "active"),
                     )
                 )

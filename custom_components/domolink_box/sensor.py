@@ -43,12 +43,21 @@ class DomoLinkBoxSensorDescription(SensorEntityDescription):
     attrs_fn: Callable[[BoxSnapshot], dict[str, Any]] | None = None
 
 
+_LAST_BOOT_CACHE: dict[str, datetime] = {}
+
+
 def _uptime_timestamp(snap: BoxSnapshot) -> datetime | None:
     if snap.device.uptime_seconds <= 0:
         return None
     boot_dt = datetime.now(timezone.utc) - timedelta(seconds=snap.device.uptime_seconds)
-    # Round to nearest minute so state does not jitter on every poll
-    return boot_dt.replace(second=0, microsecond=0)
+    boot_min = boot_dt.replace(second=0, microsecond=0)
+    cache_key = snap.device.serial_or_uid or snap.device.model_name
+    prev = _LAST_BOOT_CACHE.get(cache_key)
+    # Keep previous rounded boot timestamp if drift is < 2 minutes (prevents 1-min oscillation)
+    if prev is not None and abs((boot_dt - prev).total_seconds()) < 120.0:
+        return prev
+    _LAST_BOOT_CACHE[cache_key] = boot_min
+    return boot_min
 
 
 SENSOR_DESCRIPTIONS: tuple[DomoLinkBoxSensorDescription, ...] = (
@@ -178,7 +187,7 @@ SENSOR_DESCRIPTIONS: tuple[DomoLinkBoxSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
         suggested_display_precision=1,
-        exists_fn=lambda s: s.line_diag.dsl_noise_down_db is not None,
+        exists_fn=lambda s: s.wan.link_type != "ftth" and s.line_diag.dsl_noise_down_db is not None,
         value_fn=lambda s: s.line_diag.dsl_noise_down_db,
         attrs_fn=lambda s: {
             "noise_up_db": s.line_diag.dsl_noise_up_db,
