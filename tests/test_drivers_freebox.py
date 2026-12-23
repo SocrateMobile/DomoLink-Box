@@ -205,3 +205,54 @@ def test_freebox_retries_empty_non_json_body() -> None:
     assert calls["n"] == 2
     assert res["result"]["state"] == "up"
 
+
+def test_freebox_player_pop_classified_as_tv_player_not_repeater() -> None:
+    """Freebox Player Pop (Android TV) is classified in players and never as a Wi-Fi repeater."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    drv = FreeboxDriver(session=None, app_token="tok")  # type: ignore[arg-type]
+    drv.session_token = "sess"
+
+    async def fake_raw(method: str, path: str, **kwargs):
+        if path == "connection/":
+            return {"success": True, "result": {"state": "up", "media": "ftth"}}
+        if path == "system/":
+            return {"success": True, "result": {"board_name": "fbxgw9r", "firmware_version": "4.8.15", "serial": "FBX9"}}
+        return {"success": True, "result": None}
+
+    async def fake_opt(path: str):
+        if path == "lan/browser/pub/":
+            return [
+                {
+                    "id": "ether-aa:bb:cc:dd:ee:01",
+                    "primary_name": "Freebox Player Pop",
+                    "host_type": "set_top_box",
+                    "vendor_name": "Freebox SAS",
+                    "active": True,
+                    "l2ident": {"id": "AA:BB:CC:DD:EE:01"},
+                    "l3connectivities": [{"af": "ipv4", "addr": "192.168.1.40"}],
+                },
+                {
+                    "id": "ether-38:07:16:b2:bd:cb",
+                    "primary_name": "Répéteur Wifi Entrée",
+                    "host_type": "freebox_wifi",
+                    "vendor_name": "Freebox SAS",
+                    "active": True,
+                    "l2ident": {"id": "38:07:16:B2:BD:CB"},
+                    "l3connectivities": [{"af": "ipv4", "addr": "192.168.1.145"}],
+                },
+            ]
+        return None
+
+    drv._raw_request = AsyncMock(side_effect=fake_raw)  # type: ignore[method-assign]
+    drv._optional_get = AsyncMock(side_effect=fake_opt)  # type: ignore[method-assign]
+
+    snap = asyncio.run(drv.async_fetch_snapshot())
+    assert len(snap.repeaters) == 1
+    assert snap.repeaters[0].name == "Répéteur Wifi Entrée"
+    assert len(snap.players) == 1
+    assert snap.players[0].name == "Freebox Player Pop"
+    assert snap.players[0].model == "Freebox Player Pop"
+
+

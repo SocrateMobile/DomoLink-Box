@@ -739,6 +739,28 @@ class FreeboxDriver(BaseBoxDriver):
                 )
 
         # Repeaters & TV Players discovery
+        api_player_macs: set[str] = set()
+        if isinstance(players_raw, list):
+            for p in players_raw:
+                if isinstance(p, dict) and p.get("mac"):
+                    api_player_macs.add(str(p["mac"]).upper())
+
+        def _is_tv_player_host(h: dict[str, Any], mac_upper: str) -> bool:
+            if mac_upper and mac_upper in api_player_macs:
+                return True
+            ht = str(h.get("host_type") or "").lower()
+            pn = str(h.get("primary_name") or "").lower()
+            if ht in ("freebox_player", "set_top_box", "tv_decoder", "freebox_pop_player"):
+                return True
+            is_rep_word = any(k in pn for k in ("repeater", "répéteur", "repeteur", "repeter"))
+            if is_rep_word:
+                return False
+            if any(k in pn for k in ("player", "freebox tv", "decodeur", "décodeur", "devialet")):
+                return True
+            if "freebox" in pn and "pop" in pn and "server" not in pn:
+                return True
+            return False
+
         repeaters: list[WifiRepeater] = []
         seen_rep_ids: set[str] = set()
         ap_client_counts: dict[str, int] = {}
@@ -756,6 +778,9 @@ class FreeboxDriver(BaseBoxDriver):
                 if ap_uid and h.get("active"):
                     ap_client_counts[ap_uid] = ap_client_counts.get(ap_uid, 0) + 1
 
+                if _is_tv_player_host(h, mac):
+                    continue
+
                 htype = str(h.get("host_type") or "").lower()
                 pname = str(h.get("primary_name") or "").lower()
                 vname = str(h.get("vendor_name") or "").lower()
@@ -765,6 +790,7 @@ class FreeboxDriver(BaseBoxDriver):
                     or "repeater" in pname
                     or "répéteur" in pname
                     or "repeteur" in pname
+                    or "repeter" in pname
                     or "freebox repeater" in vname
                 ):
                     rep_id = mac.replace(":", "").lower() or str(h.get("id") or "")
@@ -896,10 +922,9 @@ class FreeboxDriver(BaseBoxDriver):
             for h in lan_hosts:
                 if not isinstance(h, dict):
                     continue
-                htype = str(h.get("host_type") or "").lower()
-                if htype != "freebox_player":
-                    continue
                 mac = str((h.get("l2ident") or {}).get("id") or h.get("id") or "").upper()
+                if not _is_tv_player_host(h, mac):
+                    continue
                 if not mac or mac in seen_player_ids:
                     continue
                 seen_player_ids.add(mac)
@@ -911,11 +936,13 @@ class FreeboxDriver(BaseBoxDriver):
                     ),
                     None,
                 )
+                pname_disp = str(h.get("primary_name") or "Freebox Player").strip()
+                pmodel = "Freebox Player Pop" if "pop" in pname_disp.lower() else str(h.get("vendor_name") or "Freebox Player")
                 players.append(
                     TvPlayer(
                         id=mac.replace(":", "").lower(),
-                        name=str(h.get("primary_name") or "Freebox Player"),
-                        model=str(h.get("vendor_name") or "Freebox Player"),
+                        name=pname_disp,
+                        model=pmodel,
                         mac=mac,
                         ipv4=ipv4,
                         online=bool(h.get("active", False)),
