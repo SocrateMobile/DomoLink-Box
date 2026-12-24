@@ -728,15 +728,15 @@ class SfrBoxDriver(BaseBoxDriver):
             )
 
         line_diag = LineDiagnostics()
-        if dsl_root is not None and dsl_root.find("dsl") is not None:
+        if link_type != "ftth" and dsl_root is not None and dsl_root.find("dsl") is not None:
             dsl_a = dsl_root.find("dsl").attrib  # type: ignore[union-attr]
-            if dsl_a.get("noise_down") is not None:
+            if dsl_a.get("noise_down") is not None and safe_float(dsl_a.get("noise_down")) > 0:
                 line_diag.dsl_noise_down_db = round(safe_float(dsl_a.get("noise_down")), 1)
-            if dsl_a.get("noise_up") is not None:
+            if dsl_a.get("noise_up") is not None and safe_float(dsl_a.get("noise_up")) > 0:
                 line_diag.dsl_noise_up_db = round(safe_float(dsl_a.get("noise_up")), 1)
-            if dsl_a.get("attenuation_down") is not None:
+            if dsl_a.get("attenuation_down") is not None and safe_float(dsl_a.get("attenuation_down")) > 0:
                 line_diag.dsl_attn_down_db = round(safe_float(dsl_a.get("attenuation_down")), 1)
-            if dsl_a.get("attenuation_up") is not None:
+            if dsl_a.get("attenuation_up") is not None and safe_float(dsl_a.get("attenuation_up")) > 0:
                 line_diag.dsl_attn_up_db = round(safe_float(dsl_a.get("attenuation_up")), 1)
 
         nat_rules: list[PortForwardRule] = []
