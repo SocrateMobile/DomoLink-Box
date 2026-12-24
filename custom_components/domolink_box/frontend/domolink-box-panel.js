@@ -2023,6 +2023,11 @@ class DomoLinkBoxPanel extends HTMLElement {
     const repeaterClients = hosts.filter(
       (h) => h.active && h.parent_node_id && h.parent_node_id !== "gateway"
     ).length;
+    const onlineRepeatersCount = repeaters.filter((r) => r.online).length;
+    const activeWifiHostsCount = hosts.filter(
+      (h) => h.active && h.connection_type === "wifi"
+    ).length;
+    const wifiMeshOnly = !wifi.enabled && (onlineRepeatersCount > 0 || activeWifiHostsCount > 0);
 
     const hasOptic = lineDiag.sfp_rx_power_dbm !== null && lineDiag.sfp_rx_power_dbm !== undefined;
     const hasDsl = !hasOptic && lineDiag.dsl_noise_down_db !== null && lineDiag.dsl_noise_down_db !== undefined;
@@ -2135,7 +2140,7 @@ class DomoLinkBoxPanel extends HTMLElement {
               ${
                 avgRssi !== null
                   ? `<span class="st-glass-badge" style="border-color:${wifiQualColor}66;"><span style="color:${wifiQualColor};">📶 Wi-Fi</span> ${_escapeHtml(avgRssi)} dBm (${_escapeHtml(wifiQualLabel)}${weakWifiCount > 0 ? ` • ${weakWifiCount} faible${weakWifiCount > 1 ? "s" : ""}` : ""})</span>`
-                  : `<span class="st-glass-badge" style="border-color:rgba(159,176,195,0.35);"><span>📶 Wi-Fi</span> ${wifi.enabled ? "Actif" : "Inactif"}</span>`
+                  : `<span class="st-glass-badge" style="border-color:${wifiMeshOnly ? "rgba(52,211,153,0.45)" : "rgba(159,176,195,0.35)"};"><span>📶 Wi-Fi</span> ${wifi.enabled ? "Actif" : (wifiMeshOnly ? "Mesh actif" : "Inactif")}</span>`
               }
               <span class="st-glass-badge" style="border-color:${tempColor}66;"><span style="color:${tempColor};">🌡️ Box</span> ${tempVal !== null ? `${_escapeHtml(tempVal)}°C • ` : ""}${_escapeHtml(_formatUptime(dev.uptime_seconds))}</span>
             </div>
@@ -3193,7 +3198,7 @@ class DomoLinkBoxPanel extends HTMLElement {
             <div class="topbar-badges-wrap">
               <div class="status-pills">
                 <span class="status-pill ${wan.connected ? "ok" : "ko"}">● WAN</span>
-                <span class="status-pill ${wifi.enabled ? "ok" : "ko"}">● Wi-Fi</span>
+                <span class="status-pill ${wifi.enabled || wifiMeshOnly ? "ok" : "ko"}" title="${wifi.enabled ? "Wi-Fi de la box actif" : (wifiMeshOnly ? `Wi-Fi de la box désactivé — Wi-Fi assuré par les répéteurs (${onlineRepeatersCount} en ligne, ${activeWifiHostsCount} client(s) Wi-Fi)` : "Wi-Fi désactivé")}">● ${wifiMeshOnly ? "Wi-Fi Mesh" : "Wi-Fi"}</span>
                 <span class="status-pill ${wan.dns_ok === true ? "ok" : (wan.dns_ok === false ? "ko" : "na")}">● DNS ${wan.dns_ok === true ? "OK" : (wan.dns_ok === false ? "KO" : "—")}</span>
                 ${
                   totalUpdatesCount > 0

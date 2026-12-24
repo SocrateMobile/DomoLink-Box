@@ -83,7 +83,7 @@ def test_local_store_wan_uptime_speedtest_presence_and_profiles() -> None:
 
 def test_diag_target_validation_and_tools() -> None:
     """Network diagnostic target validation rejects shell injection and runs DNS/port/ping safely."""
-    assert VERSION == "4.3.1"
+    assert VERSION == "4.3.2"
     assert _validate_diag_target("192.168.1.1") == "192.168.1.1"
     assert _validate_diag_target("one.one.one.one") == "one.one.one.one"
 

@@ -240,7 +240,7 @@ def test_ookla_speedtest_cloudflare_fallback_and_wan_probe() -> None:
 
 def test_coordinator_lock_history_and_ws_commands() -> None:
     """Coordinator caches servers, guards concurrency with Lock, caps history at 15, and WS API works."""
-    assert VERSION == "4.3.1"
+    assert VERSION == "4.3.2"
 
     sample_servers = [
         {
