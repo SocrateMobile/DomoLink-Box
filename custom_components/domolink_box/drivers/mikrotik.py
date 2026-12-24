@@ -163,13 +163,33 @@ class MikrotikDriver(BaseBoxDriver):
         if wifi_ifaces is None:
             wifi_ifaces = await self._optional_get("/rest/interface/wireless")
 
+        pkg_upd = await self._optional_get("/rest/system/package/update")
+        fw_ver = str(resource.get("version") or "unknown")
+        fw_upd_avail = False
+        fw_latest: str | None = None
+        if isinstance(pkg_upd, dict):
+            cand = str(pkg_upd.get("latest-version") or "").strip()
+            inst = str(pkg_upd.get("installed-version") or fw_ver).strip()
+            status_txt = str(pkg_upd.get("status") or "").lower()
+            if cand and (
+                "new version is available" in status_txt
+                or (cand != inst and cand.lower() not in ("unknown", "none"))
+            ):
+                from ..firmware_checker import is_newer_version
+
+                if is_newer_version(inst, cand):
+                    fw_upd_avail = True
+                    fw_latest = cand
+
         device = BoxDeviceInfo(
             operator=self.operator,
             model_name=str(resource.get("board-name") or "MikroTik RouterOS"),
-            firmware_version=str(resource.get("version") or "unknown"),
+            firmware_version=fw_ver,
             serial_or_uid=str(lte_iface.get("mac-address") or self.host),
             uptime_seconds=_parse_routeros_uptime(str(resource.get("uptime") or "")),
             lan_ip=self.host,
+            firmware_update_available=fw_upd_avail,
+            latest_firmware_version=fw_latest,
         )
 
         # WAN IP from /rest/ip/address matching LTE interface

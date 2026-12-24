@@ -923,6 +923,7 @@ class FreeboxDriver(BaseBoxDriver):
                         supports_power_toggle=bool(self.remote_code and ipv4),
                         supports_volume=bool(self.remote_code and ipv4) or True,
                         api_id=pid,
+                        firmware_version=str(p.get("firmware_version") or p.get("api_version") or "") or None,
                     )
                 )
 

@@ -118,6 +118,9 @@ class BoxDeviceInfo:
     remote_access_enabled: bool | None = None
     dyndns_status: dict[str, bool] = field(default_factory=dict)
     lan_ip: str | None = None
+    firmware_update_available: bool = False
+    latest_firmware_version: str | None = None
+    firmware_release_url: str | None = None
 
 
 @dataclass(slots=True)
@@ -215,6 +218,8 @@ class WifiRepeater:
     signal_dbm: int | None = None
     connected_clients: int | None = None
     firmware_version: str | None = None
+    firmware_update_available: bool = False
+    latest_firmware_version: str | None = None
     uptime_seconds: int | None = None
     can_reboot: bool = False
     wifi_channel: int | None = None
@@ -238,6 +243,9 @@ class TvPlayer:
     supports_power_toggle: bool = False
     supports_volume: bool = False
     api_id: str | None = None
+    firmware_version: str | None = None
+    firmware_update_available: bool = False
+    latest_firmware_version: str | None = None
 
 
 @dataclass(slots=True)
@@ -580,6 +588,8 @@ class BoxSnapshot:
             "operator": self.device.operator,
             "model_name": self.device.model_name,
             "firmware_version": self.device.firmware_version,
+            "firmware_update_available": self.device.firmware_update_available,
+            "latest_firmware_version": self.device.latest_firmware_version,
             "uptime_seconds": self.device.uptime_seconds,
             "cpu_temp_c": self.device.cpu_temp_c,
             "fan_rpm": self.device.fan_rpm,
@@ -608,8 +618,10 @@ class BoxSnapshot:
                 "missed_calls": self.missed_calls_count,
                 "repeaters_online": self.online_repeaters_count,
                 "repeaters_total": len(self.repeaters),
+                "repeaters_updates": sum(1 for r in self.repeaters if r.firmware_update_available),
                 "players_online": self.online_players_count,
                 "players_total": len(self.players),
+                "players_updates": sum(1 for p in self.players if p.firmware_update_available),
                 "nat_rules_count": len(self.nat_rules),
                 "dhcp_leases_count": len(self.dhcp_leases),
             },

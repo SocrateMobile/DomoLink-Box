@@ -78,6 +78,7 @@ from .const import (
 )
 from .coordinator import DomoLinkBoxCoordinator
 from .drivers import BoxDriverError, create_box_driver
+from .firmware_checker import detect_integration_update
 from .network_tools import (
     async_diag_dns,
     async_diag_ping,
@@ -222,6 +223,9 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
                 ],
             }
         payload: dict[str, Any] = {"version": VERSION, "boxes": boxes}
+        integ_upd = detect_integration_update(hass, VERSION)
+        if integ_upd is not None:
+            payload["integration_update"] = integ_upd
         if multi_wan is not None:
             payload["multi_wan"] = multi_wan
         connection.send_result(msg["id"], payload)

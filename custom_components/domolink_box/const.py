@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "4.2.6"
+VERSION = "4.3.0"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -13,6 +13,7 @@ PLATFORMS: list[str] = [
     "device_tracker",
     "media_player",
     "calendar",
+    "update",
 ]
 
 # Operators
@@ -131,6 +132,7 @@ CONF_SPEEDTEST_ALERT_MIN_DL_MBPS = "speedtest_alert_min_dl_mbps"
 CONF_REBOOT_SCHEDULE_ENABLED = "reboot_schedule_enabled"
 CONF_REBOOT_SCHEDULE_DAY = "reboot_schedule_day"
 CONF_REBOOT_SCHEDULE_TIME = "reboot_schedule_time"
+CONF_ENABLE_FIRMWARE_UPDATE_CHECK = "enable_firmware_update_check"
 
 DEFAULT_SCAN_INTERVAL = 30
 MIN_SCAN_INTERVAL = 15
@@ -149,6 +151,7 @@ DEFAULT_SPEEDTEST_ALERT_MIN_DL_MBPS = 0.0
 DEFAULT_REBOOT_SCHEDULE_ENABLED = False
 DEFAULT_REBOOT_SCHEDULE_DAY = "sun"
 DEFAULT_REBOOT_SCHEDULE_TIME = "04:30"
+DEFAULT_ENABLE_FIRMWARE_UPDATE_CHECK = False
 
 # Freebox App Identity
 FREEBOX_APP_ID = "fr.domolink.box"

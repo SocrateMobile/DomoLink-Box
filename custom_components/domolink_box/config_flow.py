@@ -24,6 +24,7 @@ from .const import (
     CONF_API_VERSION,
     CONF_APP_ID,
     CONF_APP_TOKEN,
+    CONF_ENABLE_FIRMWARE_UPDATE_CHECK,
     CONF_ENABLE_SUBDEVICES,
     CONF_ENABLE_TRACKERS,
     CONF_FREEBOX_REMOTE_CODE,
@@ -42,6 +43,7 @@ from .const import (
     CONF_WIFI_SCHEDULE_OFF_TIME,
     CONF_WIFI_SCHEDULE_ON_TIME,
     CONF_WIFI_SCHEDULE_TARGET,
+    DEFAULT_ENABLE_FIRMWARE_UPDATE_CHECK,
     DEFAULT_ENABLE_SUBDEVICES,
     DEFAULT_ENABLE_TRACKERS,
     DEFAULT_HOSTS_BY_OP,
@@ -483,6 +485,9 @@ class DomoLinkBoxOptionsFlow(config_entries.OptionsFlow):
         current_sched_off_t = str(opts.get(CONF_WIFI_SCHEDULE_OFF_TIME, DEFAULT_WIFI_SCHEDULE_OFF_TIME))
         current_sched_on_t = str(opts.get(CONF_WIFI_SCHEDULE_ON_TIME, DEFAULT_WIFI_SCHEDULE_ON_TIME))
         current_wan_switches = bool(opts.get("enable_wan_access_switches", False))
+        current_fw_check = bool(
+            opts.get(CONF_ENABLE_FIRMWARE_UPDATE_CHECK, DEFAULT_ENABLE_FIRMWARE_UPDATE_CHECK)
+        )
         is_freebox = str(self.config_entry.data.get(CONF_OPERATOR) or "") == OP_FREEBOX
 
         # Collect known LAN hosts from live coordinator if loaded
@@ -533,6 +538,7 @@ class DomoLinkBoxOptionsFlow(config_entries.OptionsFlow):
             vol.Required(CONF_WIFI_SCHEDULE_OFF_TIME, default=current_sched_off_t): str,
             vol.Required(CONF_WIFI_SCHEDULE_ON_TIME, default=current_sched_on_t): str,
             vol.Optional("enable_wan_access_switches", default=current_wan_switches): bool,
+            vol.Optional(CONF_ENABLE_FIRMWARE_UPDATE_CHECK, default=current_fw_check): bool,
         }
         if is_freebox:
             fields[vol.Optional(CONF_FREEBOX_REMOTE_CODE, default=current_remote_code)] = str

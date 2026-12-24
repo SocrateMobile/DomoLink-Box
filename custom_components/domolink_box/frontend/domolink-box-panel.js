@@ -1184,6 +1184,7 @@ class DomoLinkBoxPanel extends HTMLElement {
     this._multiWan = null;
     this._familyProfiles = null;
     this._version = "";
+    this._integrationUpdate = null;
     this._selectedEntryId = "";
     this._activeTab = "overview";
     this._themeMode = (() => {
@@ -1308,6 +1309,10 @@ class DomoLinkBoxPanel extends HTMLElement {
       if (res && res.version) {
         this._version = String(res.version);
       }
+      this._integrationUpdate =
+        res && res.integration_update && res.integration_update.available
+          ? res.integration_update
+          : null;
       this._boxes = (res && Array.isArray(res.boxes)) ? res.boxes : [];
       this._multiWan = res && res.multi_wan ? res.multi_wan : null;
       this._familyProfiles = res && Array.isArray(res.family_profiles) ? res.family_profiles : null;
@@ -1923,6 +1928,58 @@ class DomoLinkBoxPanel extends HTMLElement {
           border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px;
           background: var(--dl-input-bg);
         }
+        @keyframes dl-flame-halo {
+          0%, 100% {
+            box-shadow: 0 0 6px rgba(249, 115, 22, 0.45), 0 0 14px rgba(239, 68, 68, 0.25), inset 0 0 6px rgba(251, 191, 36, 0.14);
+            border-color: rgba(249, 115, 22, 0.85);
+          }
+          50% {
+            box-shadow: 0 0 12px rgba(251, 146, 60, 0.82), 0 0 24px rgba(239, 68, 68, 0.42), inset 0 0 10px rgba(251, 191, 36, 0.26);
+            border-color: rgba(251, 191, 36, 0.95);
+          }
+        }
+        .flame-badge {
+          display: inline-flex; align-items: center; gap: 4px;
+          padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+          color: ${isDark ? "#fed7aa" : "#9a3412"};
+          background: ${isDark
+            ? "linear-gradient(135deg, rgba(249, 115, 22, 0.26), rgba(239, 68, 68, 0.22))"
+            : "linear-gradient(135deg, rgba(251, 146, 60, 0.24), rgba(249, 115, 22, 0.16))"};
+          border: 1px solid rgba(249, 115, 22, 0.8);
+          animation: dl-flame-halo 2.4s ease-in-out infinite;
+          text-decoration: none;
+        }
+        .badge-ver.flame-badge {
+          font-size: 10px; padding: 2px 7px;
+        }
+        .status-pill.upd {
+          cursor: pointer; font-weight: 700;
+          color: ${isDark ? "#fed7aa" : "#9a3412"};
+          background: ${isDark
+            ? "linear-gradient(135deg, rgba(249, 115, 22, 0.28), rgba(239, 68, 68, 0.24))"
+            : "linear-gradient(135deg, rgba(251, 146, 60, 0.26), rgba(249, 115, 22, 0.16))"};
+          border: 1px solid rgba(249, 115, 22, 0.85);
+          animation: dl-flame-halo 2.4s ease-in-out infinite;
+        }
+        .status-pill.upd:hover { filter: brightness(1.12); }
+        .tab.has-update {
+          border-color: rgba(249, 115, 22, 0.85);
+          animation: dl-flame-halo 2.4s ease-in-out infinite;
+        }
+        .tab .upd-dot {
+          display: inline-flex; align-items: center; justify-content: center;
+          margin-left: 6px; padding: 0 6px; height: 16px; border-radius: 999px;
+          font-size: 10px; font-weight: 800;
+          background: linear-gradient(135deg, #f97316, #ef4444);
+          color: #ffffff;
+        }
+        .card.has-update {
+          border-color: rgba(249, 115, 22, 0.65);
+          box-shadow: 0 0 14px rgba(249, 115, 22, 0.14);
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .flame-badge, .status-pill.upd, .tab.has-update { animation: none; }
+        }
       </style>
     `;
 
@@ -1975,6 +2032,28 @@ class DomoLinkBoxPanel extends HTMLElement {
     const cellQual = cellular ? _assessCellularQuality(cellular.rsrp_dbm, cellular.sinr_db) : null;
     const smsMessages = Array.isArray(box.sms_messages) ? box.sms_messages : [];
     const unreadSmsCount = smsMessages.filter((m) => m.unread).length;
+    const boxFwUpdate = Boolean(dev.firmware_update_available);
+    const repUpdatesCount = repeaters.filter((r) => r.firmware_update_available).length;
+    const playerUpdatesCount = players.filter((p) => p.firmware_update_available).length;
+    const equipUpdatesCount = repUpdatesCount + playerUpdatesCount;
+    const integUpdate = this._integrationUpdate;
+    const totalUpdatesCount = (boxFwUpdate ? 1 : 0) + equipUpdatesCount + (integUpdate ? 1 : 0);
+    const updateTooltipParts = [];
+    if (boxFwUpdate) {
+      updateTooltipParts.push(
+        `Box : ${dev.firmware_version || "?"}${dev.latest_firmware_version ? ` → ${dev.latest_firmware_version}` : " (MAJ dispo)"}`
+      );
+    }
+    if (repUpdatesCount > 0) {
+      updateTooltipParts.push(`${repUpdatesCount} répéteur(s) Wi-Fi`);
+    }
+    if (playerUpdatesCount > 0) {
+      updateTooltipParts.push(`${playerUpdatesCount} player(s) TV`);
+    }
+    if (integUpdate) {
+      updateTooltipParts.push(`DomoLink Box : v${integUpdate.installed_version || this._version} → v${integUpdate.latest_version}`);
+    }
+    const updateTooltip = updateTooltipParts.join(" • ");
 
     const selectorHtml = this._boxes.length > 1
       ? `<select id="sel-box">${this._boxes
@@ -2062,10 +2141,16 @@ class DomoLinkBoxPanel extends HTMLElement {
             </div>
           </div>
         </div>
-        <div class="card" style="margin-top:16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
+        <div class="card ${boxFwUpdate ? "has-update" : ""}" id="card-quick-controls" style="margin-top:16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
           <div>
             <strong>Contrôles Rapides & Services</strong>
-            <div class="sub">Firmware ${_escapeHtml(dev.firmware_version || "—")} • Série ${_escapeHtml(dev.serial_or_uid || "—")}${
+            <div class="sub">Firmware ${
+              boxFwUpdate
+                ? (dev.firmware_release_url && /^https?:\/\//i.test(dev.firmware_release_url)
+                    ? `<a class="flame-badge" href="${_escapeHtml(dev.firmware_release_url)}" target="_blank" rel="noopener noreferrer" title="Mise à jour firmware disponible — cliquer pour voir les notes de version">🔥 ${_escapeHtml(dev.firmware_version || "—")}${dev.latest_firmware_version ? ` → ${_escapeHtml(dev.latest_firmware_version)}` : " • MAJ dispo"} ↗</a>`
+                    : `<span class="flame-badge" title="Mise à jour firmware disponible">🔥 ${_escapeHtml(dev.firmware_version || "—")}${dev.latest_firmware_version ? ` → ${_escapeHtml(dev.latest_firmware_version)}` : " • MAJ dispo"}</span>`)
+                : _escapeHtml(dev.firmware_version || "—")
+            } • Série ${_escapeHtml(dev.serial_or_uid || "—")}${
               dev.remote_access_enabled !== null && dev.remote_access_enabled !== undefined
                 ? ` • Accès distant : <strong style="color:${dev.remote_access_enabled ? "#f59e0b" : "#34d399"}">${dev.remote_access_enabled ? "Actif" : "Désactivé"}</strong>`
                 : ""
@@ -2443,7 +2528,7 @@ class DomoLinkBoxPanel extends HTMLElement {
         ? '<div class="card"><div class="sub">Aucun répéteur Wi-Fi détecté sur le réseau local.</div></div>'
         : `<div class="grid">${repeaters
             .map(
-              (r) => `<div class="card clickable-card rep-card-click" data-rep-id="${_escapeHtml(r.id)}" data-rep-name="${_escapeHtml(r.name)}" data-rep-model="${_escapeHtml(r.model)}" title="Cliquer pour voir les appareils connectés à ce répéteur">
+              (r) => `<div class="card clickable-card rep-card-click ${r.firmware_update_available ? "has-update" : ""}" data-rep-id="${_escapeHtml(r.id)}" data-rep-name="${_escapeHtml(r.name)}" data-rep-model="${_escapeHtml(r.model)}" title="Cliquer pour voir les appareils connectés à ce répéteur">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
                   <div style="display:flex;align-items:center;gap:10px;">
                     ${renderHardwareSvg("repeater", dev.operator, r.model, theme.accent, 40)}
@@ -2457,6 +2542,11 @@ class DomoLinkBoxPanel extends HTMLElement {
                 <div class="kpi-meta" style="margin-top:10px;">
                   IP : <code>${_escapeHtml(r.ipv4 || "—")}</code> • MAC : <code>${_escapeHtml(r.mac || "—")}</code>
                 </div>
+                ${
+                  r.firmware_update_available
+                    ? `<div class="kpi-meta" style="margin-top:6px;"><span class="flame-badge" title="Mise à jour firmware détectée pour ce répéteur">🔥 MAJ ${_escapeHtml(r.firmware_version || "—")}${r.latest_firmware_version ? ` → ${_escapeHtml(r.latest_firmware_version)}` : ""}</span></div>`
+                    : (r.firmware_version ? `<div class="kpi-meta" style="margin-top:4px;">Firmware : <code>${_escapeHtml(r.firmware_version)}</code></div>` : "")
+                }
                 <div class="kpi-meta">
                   ${r.signal_dbm !== null && r.signal_dbm !== undefined ? `Signal : ${_escapeHtml(r.signal_dbm)} dBm • ` : ""}
                   ${r.connected_clients !== null && r.connected_clients !== undefined ? `Clients : <strong style="color:var(--text)">${_escapeHtml(r.connected_clients)}</strong>` : ""}
@@ -2475,7 +2565,7 @@ class DomoLinkBoxPanel extends HTMLElement {
         ? '<div class="card"><div class="sub">Aucun Player / Décodeur TV détecté sur le réseau local.</div></div>'
         : `<div class="grid">${players
             .map(
-              (p) => `<div class="card">
+              (p) => `<div class="card ${p.firmware_update_available ? "has-update" : ""}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
                   <div style="display:flex;align-items:center;gap:10px;">
                     ${renderHardwareSvg("player", dev.operator, p.model, theme.accent, 42)}
@@ -2497,6 +2587,11 @@ class DomoLinkBoxPanel extends HTMLElement {
                 <div class="kpi-meta" style="margin-top:10px;">
                   IP : <code>${_escapeHtml(p.ipv4 || "—")}</code> • MAC : <code>${_escapeHtml(p.mac || "—")}</code>
                 </div>
+                ${
+                  p.firmware_update_available
+                    ? `<div class="kpi-meta" style="margin-top:6px;"><span class="flame-badge" title="Mise à jour firmware détectée pour ce player TV">🔥 MAJ ${_escapeHtml(p.firmware_version || "—")}${p.latest_firmware_version ? ` → ${_escapeHtml(p.latest_firmware_version)}` : ""}</span></div>`
+                    : (p.firmware_version ? `<div class="kpi-meta" style="margin-top:4px;">Firmware : <code>${_escapeHtml(p.firmware_version)}</code></div>` : "")
+                }
                 ${
                   p.supports_remote
                     ? `<div class="remote-pad">
@@ -3083,7 +3178,13 @@ class DomoLinkBoxPanel extends HTMLElement {
             <div>
               <div class="title-row">
                 <h1>${_escapeHtml(dev.model_name || theme.label)}</h1>
-                ${this._version ? `<span class="badge-ver" title="Version de l'intégration DomoLink Box">v${_escapeHtml(this._version)}</span>` : ""}
+                ${
+                  this._version
+                    ? (integUpdate
+                        ? `<span class="badge-ver flame-badge" title="Mise à jour DomoLink Box disponible : v${_escapeHtml(this._version)} → v${_escapeHtml(integUpdate.latest_version)} (via HACS)">🔥 v${_escapeHtml(this._version)} → v${_escapeHtml(integUpdate.latest_version)}</span>`
+                        : `<span class="badge-ver" title="Version de l'intégration DomoLink Box">v${_escapeHtml(this._version)}</span>`)
+                    : ""
+                }
               </div>
               <div class="sub">DomoLink Box • Supervision 100 % Locale (Zéro Cloud)</div>
             </div>
@@ -3094,6 +3195,11 @@ class DomoLinkBoxPanel extends HTMLElement {
                 <span class="status-pill ${wan.connected ? "ok" : "ko"}">● WAN</span>
                 <span class="status-pill ${wifi.enabled ? "ok" : "ko"}">● Wi-Fi</span>
                 <span class="status-pill ${wan.dns_ok === true ? "ok" : (wan.dns_ok === false ? "ko" : "na")}">● DNS ${wan.dns_ok === true ? "OK" : (wan.dns_ok === false ? "KO" : "—")}</span>
+                ${
+                  totalUpdatesCount > 0
+                    ? `<button type="button" id="btn-header-update" class="status-pill upd" title="${_escapeHtml(updateTooltip)}">🔥 ↑ MAJ${totalUpdatesCount > 1 ? ` (${totalUpdatesCount})` : ""}</button>`
+                    : ""
+                }
                 ${
                   opticQual
                     ? `<span class="st-glass-badge-sm" style="border-color:${opticQual.color}66;"><span style="color:${opticQual.color};">Rx ${_escapeHtml(opticQual.label)}</span></span>`
@@ -3187,7 +3293,7 @@ class DomoLinkBoxPanel extends HTMLElement {
           <button class="tab ${this._activeTab === "speedtest" ? "active" : ""}" data-tab="speedtest">⚡ Speedtest</button>
           <button class="tab ${this._activeTab === "topology" ? "active" : ""}" data-tab="topology">Topologie Mesh</button>
           <button class="tab ${this._activeTab === "hosts" ? "active" : ""}" data-tab="hosts">Appareils LAN (${onlineHosts})</button>
-          <button class="tab ${this._activeTab === "equipments" ? "active" : ""}" data-tab="equipments">Répéteurs & TV (${repeaters.length + players.length})</button>
+          <button class="tab ${this._activeTab === "equipments" ? "active" : ""} ${equipUpdatesCount > 0 ? "has-update" : ""}" data-tab="equipments" ${equipUpdatesCount > 0 ? `title="${equipUpdatesCount} mise(s) à jour disponible(s)"` : ""}>Répéteurs & TV (${repeaters.length + players.length})${equipUpdatesCount > 0 ? `<span class="upd-dot">↑${equipUpdatesCount}</span>` : ""}</button>
           <button class="tab ${this._activeTab === "network" ? "active" : ""}" data-tab="network">NAT & DHCP</button>
           <button class="tab ${this._activeTab === "wifi" ? "active" : ""}" data-tab="wifi">Wi-Fi & Invité</button>
           ${
@@ -3338,6 +3444,29 @@ class DomoLinkBoxPanel extends HTMLElement {
           { type: "domolink_box/refresh_now", entry_id: box.entry_id },
           "Données actualisées"
         );
+    }
+
+    const btnHeaderUpdate = sr.getElementById("btn-header-update");
+    if (btnHeaderUpdate) {
+      btnHeaderUpdate.onclick = () => {
+        if (equipUpdatesCount > 0 && !boxFwUpdate) {
+          this._activeTab = "equipments";
+          this._render();
+        } else if (boxFwUpdate) {
+          this._activeTab = "overview";
+          this._render();
+          requestAnimationFrame(() => {
+            const card = this.shadowRoot && this.shadowRoot.getElementById("card-quick-controls");
+            if (card && card.scrollIntoView) {
+              card.scrollIntoView({ behavior: "smooth", block: "center" });
+            }
+          });
+        } else if (integUpdate) {
+          this._notify(
+            `Mise à jour DomoLink Box disponible : v${integUpdate.installed_version || this._version} → v${integUpdate.latest_version} (HACS)`
+          );
+        }
+      };
     }
 
     const btnTheme = sr.getElementById("btn-theme-cycle");

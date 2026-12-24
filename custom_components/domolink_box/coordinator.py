@@ -12,10 +12,12 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
+    CONF_ENABLE_FIRMWARE_UPDATE_CHECK,
     CONF_ENABLE_SUBDEVICES,
     CONF_ENABLE_TRACKERS,
     CONF_HOST,
@@ -35,6 +37,7 @@ from .const import (
     CONF_WIFI_SCHEDULE_OFF_TIME,
     CONF_WIFI_SCHEDULE_ON_TIME,
     CONF_WIFI_SCHEDULE_TARGET,
+    DEFAULT_ENABLE_FIRMWARE_UPDATE_CHECK,
     DEFAULT_ENABLE_SUBDEVICES,
     DEFAULT_ENABLE_TRACKERS,
     DEFAULT_REBOOT_SCHEDULE_DAY,
@@ -72,6 +75,10 @@ from .models import (
     WifiRepeater,
 )
 from .network_audit import compute_network_audit
+from .firmware_checker import (
+    apply_local_peer_firmware_checks,
+    async_check_optional_operator_firmware,
+)
 from .network_tools import (
     async_fetch_ookla_servers,
     async_probe_ping_and_dns,
@@ -121,6 +128,7 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         self._prev_uptime_seconds: int | None = None
         self._sim_quota_warned: bool = False
         self._consecutive_errors: int = 0
+        self._fw_check_cache: dict[str, Any] = {}
         interval = self._compute_interval(entry)
         super().__init__(
             hass,
@@ -193,6 +201,16 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
     def show_sidebar_panel(self) -> bool:
         """Return True if the sidebar panel should be displayed."""
         return bool((self.entry.options or {}).get(CONF_SHOW_SIDEBAR_PANEL, DEFAULT_SHOW_SIDEBAR_PANEL))
+
+    @property
+    def firmware_update_check_enabled(self) -> bool:
+        """Return True if optional online ISP firmware update check is enabled."""
+        return bool(
+            (self.entry.options or {}).get(
+                CONF_ENABLE_FIRMWARE_UPDATE_CHECK,
+                DEFAULT_ENABLE_FIRMWARE_UPDATE_CHECK,
+            )
+        )
 
     async def async_set_sidebar_panel(self, enabled: bool) -> None:
         """Toggle sidebar panel visibility and persist it in ConfigEntry options."""
@@ -448,6 +466,7 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             "family_profiles": self.store.get_family_profiles(),
             "schedules": self.get_schedules_config(),
             "shield": self.store.get_shield_snapshot(),
+            "firmware_update_check_enabled": self.firmware_update_check_enabled,
         }
 
     async def _hydrate_from_store(self) -> None:
@@ -833,6 +852,19 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                     pl_alias = self.store.get_alias(matched_h.mac)
             if pl_alias and pl_alias.get("name"):
                 p.name = pl_alias["name"]
+
+        # 100% local peer firmware comparison (repeaters & TV players of identical model)
+        apply_local_peer_firmware_checks(snap)
+
+        # Optional (opt-in, disabled by default) ISP firmware feed check
+        if self.firmware_update_check_enabled and snap.wan.connected:
+            try:
+                tls_session = async_get_clientsession(self.hass)
+                await async_check_optional_operator_firmware(
+                    tls_session, snap, self._fw_check_cache
+                )
+            except Exception as err:
+                _LOGGER.debug("Optional firmware update check error: %s", err)
 
         rep_name_by_id = {r.id: r.name for r in snap.repeaters if r.id and r.name}
         for h in snap.hosts:
