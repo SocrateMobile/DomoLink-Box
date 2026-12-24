@@ -710,6 +710,7 @@ class LiveboxDriver(BaseBoxDriver):
         seen_stb_macs: set[str] = set()
         rep_by_mac: dict[str, WifiRepeater] = {}
         rep_alias_to_rep: dict[str, WifiRepeater] = {}
+        rep_by_eth_port: dict[str, list[WifiRepeater]] = {}
 
         for item in merged_items:
             mac = str(item.get("PhysAddress") or item.get("Key") or "").upper()
@@ -727,9 +728,18 @@ class LiveboxDriver(BaseBoxDriver):
             if any(k in tags_str or k in name_str or k in ptype for k in ("repeater", "extender", "répéteur", "repeteur")):
                 if mac not in seen_rep_macs:
                     seen_rep_macs.add(mac)
+                    ssw_info = item.get("SSW") if isinstance(item.get("SSW"), dict) else {}
+                    uplink_hint = str(ssw_info.get("UplinkType") or "").lower()
                     link_t: RepeaterLinkType = (
-                        "ethernet" if "eth" in itype else ("wifi" if ("802.11" in itype or "wifi" in itype or "wlan" in itype) else "unknown")
+                        "ethernet"
+                        if ("eth" in itype or "eth" in uplink_hint)
+                        else (
+                            "wifi"
+                            if ("802.11" in itype or "wifi" in itype or "wlan" in itype or "wifi" in uplink_hint)
+                            else "unknown"
+                        )
                     )
+                    fw_ver = str(item.get("SoftwareVersion") or ssw_info.get("SoftwareVersion") or "").strip() or None
                     rep_obj = WifiRepeater(
                         id=mac.replace(":", "").lower(),
                         name=str(item.get("Name") or item.get("HostName") or "Répéteur Wi-Fi Orange"),
@@ -740,7 +750,7 @@ class LiveboxDriver(BaseBoxDriver):
                         link_type=link_t,
                         signal_dbm=safe_int(item.get("SignalStrength"), 0) or None,
                         connected_clients=0,
-                        firmware_version=str(item.get("SoftwareVersion") or "") or None,
+                        firmware_version=fw_ver,
                     )
                     repeaters.append(rep_obj)
                     rep_by_mac[mac] = rep_obj
@@ -748,6 +758,10 @@ class LiveboxDriver(BaseBoxDriver):
                     key_raw = str(item.get("Key") or "").upper()
                     if key_raw:
                         rep_alias_to_rep[key_raw] = rep_obj
+                    # Index Ethernet uplink port (e.g. eth0 / eth2) for Orange SSW Wi-Fi 6 repeaters
+                    rep_l2 = str(item.get("Layer2Interface") or item.get("InterfaceName") or "").strip().upper()
+                    if rep_l2.startswith("ETH"):
+                        rep_by_eth_port.setdefault(rep_l2, []).append(rep_obj)
                     # Also index any sub-interface / BSSID Children exposed under the repeater
                     for child in (item.get("Children") or []) if isinstance(item.get("Children"), list) else []:
                         if isinstance(child, dict):
@@ -822,6 +836,32 @@ class LiveboxDriver(BaseBoxDriver):
                     if r_mac.rsplit(":", 1)[0] == m_prefix:
                         matched_rep = r_obj
                         break
+            if matched_rep is None:
+                # Orange Livebox 5 + SSW Wi-Fi 6 repeaters over Ethernet:
+                # Clients carry tag "ssw_sta" (or "wifi") with Layer2Interface/InterfaceName matching
+                # the repeater's Ethernet port (e.g. eth0 / eth2) while Master is absent.
+                c_tags_raw = item.get("Tags") or ""
+                c_tags = (
+                    " ".join(c_tags_raw).lower()
+                    if isinstance(c_tags_raw, list)
+                    else str(c_tags_raw).lower()
+                )
+                c_itype = str(item.get("InterfaceType") or "").lower()
+                c_iface = str(item.get("Layer2Interface") or item.get("InterfaceName") or "").strip().upper()
+                is_ssw_or_wifi = (
+                    "ssw_sta" in c_tags
+                    or "wifi" in c_tags
+                    or "802.11" in c_itype
+                    or "wifi" in c_itype
+                )
+                if is_ssw_or_wifi and c_iface.startswith("ETH"):
+                    port_reps = rep_by_eth_port.get(c_iface) or []
+                    if len(port_reps) == 1:
+                        matched_rep = port_reps[0]
+                    elif len(port_reps) > 1:
+                        online_port_reps = [r for r in port_reps if r.online]
+                        if len(online_port_reps) == 1:
+                            matched_rep = online_port_reps[0]
             if matched_rep is not None:
                 client_to_rep[c_mac] = matched_rep
 
