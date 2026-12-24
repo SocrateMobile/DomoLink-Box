@@ -19,6 +19,7 @@ OperatorType = Literal[
     "nokia_fastmile",
     "tplink_lte",
     "netgear_lte",
+    "unifi",
 ]
 CallDirection = Literal["missed", "incoming", "outgoing"]
 RepeaterLinkType = Literal["ethernet", "wifi", "freeplug", "unknown"]

@@ -63,6 +63,7 @@ from .const import (
     OP_GLINET,
     OP_HUAWEI_LTE,
     OP_LIVEBOX,
+    OP_UNIFI,
     OP_MIKROTIK,
     OP_NETGEAR_LTE,
     OP_NOKIA_FASTMILE,
@@ -320,6 +321,7 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         fields: dict[Any, Any] = {}
         if op in (
             OP_LIVEBOX,
+    OP_UNIFI,
             OP_SFR,
             OP_HUAWEI_LTE,
             OP_TELTONIKA,
@@ -327,6 +329,7 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             OP_ALCATEL_TCL,
             OP_NOKIA_FASTMILE,
             OP_NETGEAR_LTE,
+            OP_UNIFI,
         ):
             fields[vol.Optional(CONF_USERNAME, default=default_username or "admin")] = str
         fields[vol.Required(CONF_PASSWORD)] = selector.TextSelector(

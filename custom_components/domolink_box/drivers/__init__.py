@@ -32,6 +32,7 @@ from ..const import (
     OP_SFR,
     OP_TELTONIKA,
     OP_TPLINK_LTE,
+    OP_UNIFI,
     OP_ZTE_LTE,
 )
 from .base import (
@@ -57,6 +58,7 @@ from .nokia_fastmile import NokiaFastmileDriver
 from .sfrbox import SfrBoxDriver
 from .teltonika import TeltonikaDriver
 from .tplink_lte import TplinkLteDriver
+from .unifi import UniFiDriver
 from .zte_lte import ZteLteDriver
 
 __all__ = [
@@ -78,6 +80,7 @@ __all__ = [
     "SfrBoxDriver",
     "TeltonikaDriver",
     "TplinkLteDriver",
+    "UniFiDriver",
     "ZteLteDriver",
     "classify_network_error",
     "create_box_driver",
@@ -148,6 +151,16 @@ def create_box_driver(
 
     if operator == OP_SFR:
         return SfrBoxDriver(
+            session=session,
+            host=host or "192.168.1.1",
+            port=port,
+            use_https=use_https,
+            username=str(config.get(CONF_USERNAME) or "admin"),
+            password=str(config.get(CONF_PASSWORD) or ""),
+        )
+
+    if operator == OP_UNIFI:
+        return UniFiDriver(
             session=session,
             host=host or "192.168.1.1",
             port=port,

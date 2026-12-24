@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "4.3.3"
+VERSION = "4.4.0"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -30,6 +30,7 @@ OP_ALCATEL_TCL = "alcatel_tcl"
 OP_NOKIA_FASTMILE = "nokia_fastmile"
 OP_TPLINK_LTE = "tplink_lte"
 OP_NETGEAR_LTE = "netgear_lte"
+OP_UNIFI = "unifi"
 
 CELLULAR_OPERATORS: set[str] = {
     OP_HUAWEI_LTE,
@@ -57,6 +58,7 @@ SUPPORTED_OPERATORS: dict[str, str] = {
     OP_NOKIA_FASTMILE: "Nokia FastMile (Free Box 5G)",
     OP_TPLINK_LTE: "TP-Link Archer MR/NX & Deco 5G",
     OP_NETGEAR_LTE: "Netgear Nighthawk 4G/5G",
+    OP_UNIFI: "Ubiquiti UniFi (UDM / UCG / Express / Cloud Key)",
 }
 
 DEFAULT_HOSTS_BY_OP: dict[str, tuple[str, int, bool]] = {
@@ -73,6 +75,7 @@ DEFAULT_HOSTS_BY_OP: dict[str, tuple[str, int, bool]] = {
     OP_NOKIA_FASTMILE: ("192.168.1.1", 80, False),
     OP_TPLINK_LTE: ("192.168.0.1", 80, False),
     OP_NETGEAR_LTE: ("192.168.1.1", 80, False),
+    OP_UNIFI: ("192.168.1.1", 443, True),
 }
 
 OPERATOR_ACCENTS: dict[str, str] = {
@@ -89,6 +92,7 @@ OPERATOR_ACCENTS: dict[str, str] = {
     OP_NOKIA_FASTMILE: "#1d4ed8",
     OP_TPLINK_LTE: "#10b981",
     OP_NETGEAR_LTE: "#8b5cf6",
+    OP_UNIFI: "#0559c9",
 }
 
 # Frontend Panel & Lovelace Card

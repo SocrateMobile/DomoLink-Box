@@ -19,6 +19,7 @@ const OPERATOR_THEMES = {
   nokia_fastmile: { label: "Nokia FastMile", accent: "#1d4ed8", glow: "rgba(29, 78, 216, 0.22)", badge: "NOKIA" },
   tplink_lte: { label: "TP-Link 4G/5G", accent: "#14b8a6", glow: "rgba(20, 184, 166, 0.22)", badge: "TP-LINK" },
   netgear_lte: { label: "Netgear 4G/5G", accent: "#8b5cf6", glow: "rgba(139, 92, 246, 0.22)", badge: "NETGEAR" },
+  unifi: { label: "Ubiquiti UniFi", accent: "#0559c9", glow: "rgba(5, 89, 201, 0.24)", badge: "UNIFI" },
 };
 
 function _escapeHtml(val) {
