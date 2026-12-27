@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "4.5.1"
+VERSION = "4.6.0"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -209,9 +209,23 @@ WS_SAVE_SCHEDULES = f"{DOMAIN}/save_schedules"
 WS_SHIELD_LOCKDOWN = f"{DOMAIN}/shield_lockdown"
 WS_SHIELD_RELEASE = f"{DOMAIN}/shield_release"
 WS_SET_NAT_RULE_ENABLED = f"{DOMAIN}/set_nat_rule_enabled"
+WS_PAUSE_FAMILY_PROFILE = f"{DOMAIN}/pause_family_profile"
+WS_SCAN_HOST_PORTS = f"{DOMAIN}/scan_host_ports"
+WS_EXPORT_NETWORK_CONFIG = f"{DOMAIN}/export_network_config"
+WS_POE_CYCLE = f"{DOMAIN}/poe_cycle"
+WS_LOCATE_DEVICE = f"{DOMAIN}/locate_device"
+WS_SET_GUEST_WIFI_PASSWORD = f"{DOMAIN}/set_guest_wifi_password"
+WS_SAVE_ALERT_SETTINGS = f"{DOMAIN}/save_alert_settings"
+WS_RESET_OUTAGES = f"{DOMAIN}/reset_outages"
+WS_FORGET_KNOWN_HOSTS = f"{DOMAIN}/forget_known_hosts"
 
 EVENT_NEW_DEVICE = f"{DOMAIN}_new_device"
 EVENT_WAN_FAILOVER = f"{DOMAIN}_wan_failover"
+EVENT_WAN_OUTAGE = f"{DOMAIN}_wan_outage"
+EVENT_WAN_RESTORED = f"{DOMAIN}_wan_restored"
+EVENT_OVERHEAT = f"{DOMAIN}_overheat"
+EVENT_MISSED_CALL = f"{DOMAIN}_missed_call"
+EVENT_IP_CHANGED = f"{DOMAIN}_ip_changed"
 EVENT_SIM_QUOTA_WARNING = f"{DOMAIN}_sim_quota_warning"
 EVENT_SPEEDTEST_DEGRADED = f"{DOMAIN}_speedtest_degraded"
 EVENT_SHIELD_STATE = f"{DOMAIN}_shield_state"
@@ -231,6 +245,7 @@ TO_REDACT: set[str] = {
     "serial_or_uid",
     "uid",
     "guest_key",
+    "primary_key",
     "ssid_primary",
     "guest_ssid",
     "number",

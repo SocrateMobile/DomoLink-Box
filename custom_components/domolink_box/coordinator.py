@@ -53,11 +53,16 @@ from .const import (
     DEFAULT_WIFI_SCHEDULE_ON_TIME,
     DEFAULT_WIFI_SCHEDULE_TARGET,
     DOMAIN,
+    EVENT_IP_CHANGED,
+    EVENT_MISSED_CALL,
     EVENT_NEW_DEVICE,
+    EVENT_OVERHEAT,
     EVENT_SHIELD_STATE,
     EVENT_SIM_QUOTA_WARNING,
     EVENT_SPEEDTEST_DEGRADED,
     EVENT_WAN_FAILOVER,
+    EVENT_WAN_OUTAGE,
+    EVENT_WAN_RESTORED,
     MAX_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
     SUPPORTED_OPERATORS,
@@ -83,6 +88,10 @@ from .network_tools import (
     async_fetch_ookla_servers,
     async_probe_ping_and_dns,
     async_run_ookla_speedtest,
+    classify_wan_ipv4,
+    compute_wifi_channel_advice,
+    extract_ipv6_prefix,
+    is_arcep_spam_number,
     is_ipv4_address,
 )
 from .wifi_scheduler import is_in_quiet_window
@@ -127,6 +136,9 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         self._prev_wan_ipv4: str | None = None
         self._prev_uptime_seconds: int | None = None
         self._sim_quota_warned: bool = False
+        self._overheat_alerted: bool = False
+        self._last_watchdog_reboot_ts: float = 0.0
+        self._prev_missed_calls: int | None = None
         self._consecutive_errors: int = 0
         self._fw_check_cache: dict[str, Any] = {}
         interval = self._compute_interval(entry)
@@ -590,14 +602,39 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
 
         for prof in self.store.get_family_profiles():
             pid = str(prof.get("id") or "")
-            if not pid or not prof.get("schedule_enabled"):
+            if not pid:
+                continue
+            # Auto-release expired temporary pause
+            pause_iso = prof.get("pause_until_iso")
+            if pause_iso:
+                try:
+                    p_dt = datetime.fromisoformat(str(pause_iso))
+                    if p_dt.tzinfo is None:
+                        p_dt = p_dt.replace(tzinfo=timezone.utc)
+                    if datetime.now(timezone.utc) >= p_dt:
+                        await self.store.async_set_family_profile_pause(pid, None, False)
+                        try:
+                            await self.async_set_family_profile_block(pid, False)
+                        except Exception as err:
+                            _LOGGER.debug("Family profile pause release failed: %s", err)
+                        continue
+                except ValueError:
+                    pass
+            if not prof.get("schedule_enabled"):
                 self._last_profile_quiet.pop(pid, None)
                 continue
-            in_quiet = is_in_quiet_window(
-                now_hhmm,
-                str(prof.get("off_time") or "22:00"),
-                str(prof.get("on_time") or "07:00"),
+            is_weekend = datetime.now().weekday() >= 5
+            off_t = str(
+                (prof.get("weekend_off_time") if is_weekend and prof.get("weekend_off_time") else None)
+                or prof.get("off_time")
+                or "22:00"
             )
+            on_t = str(
+                (prof.get("weekend_on_time") if is_weekend and prof.get("weekend_on_time") else None)
+                or prof.get("on_time")
+                or "07:00"
+            )
+            in_quiet = is_in_quiet_window(now_hhmm, off_t, on_t)
             if pid not in self._last_profile_quiet:
                 self._last_profile_quiet[pid] = in_quiet
             elif in_quiet != self._last_profile_quiet[pid]:
@@ -606,6 +643,123 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                     await self.async_set_family_profile_block(pid, in_quiet)
                 except Exception as err:
                     _LOGGER.debug("Family profile schedule transition failed: %s", err)
+
+    async def _async_send_notification(self, title: str, message: str) -> None:
+        """Send an optional Home Assistant notification when configured in alert_settings."""
+        svc = str(self.store.get_alert_settings().get("notify_service") or "").strip()
+        if not svc:
+            return
+        services = getattr(self.hass, "services", None)
+        if services is None or not hasattr(services, "async_call"):
+            return
+        domain, _, service_name = svc.partition(".")
+        if not service_name:
+            domain, service_name = "notify", svc
+        try:
+            await services.async_call(
+                domain,
+                service_name,
+                {"title": title, "message": message},
+                blocking=False,
+            )
+        except Exception as err:
+            _LOGGER.debug("Notification %s.%s failed: %s", domain, service_name, err)
+
+    async def _evaluate_alerts_and_watchdog(self, snap: BoxSnapshot, newly_detected: list[str]) -> None:
+        """Emit configurable notifications, overheat alerts, missed call events, and WAN watchdog."""
+        cfg = self.store.get_alert_settings()
+        bus = getattr(self.hass, "bus", None)
+        box_name = snap.device.model_name or self.operator
+
+        # 1. New unknown devices notification
+        if newly_detected and cfg.get("alert_new_device"):
+            host_by_mac = {h.mac: h for h in snap.hosts if h.mac}
+            for mac in newly_detected:
+                h = host_by_mac.get(mac)
+                label = f"{h.hostname} ({h.ipv4 or mac})" if h else mac
+                await self._async_send_notification(
+                    f"DomoLink Box — Nouvel appareil ({box_name})",
+                    f"Appareil inconnu détecté sur le réseau : {label}.",
+                )
+
+        # 2. Router overheat alert
+        temp_c = snap.device.cpu_temp_c
+        thresh = float(cfg.get("overheat_temp_c") or 75.0)
+        if temp_c is not None:
+            if temp_c >= thresh and not self._overheat_alerted:
+                self._overheat_alerted = True
+                if bus is not None:
+                    bus.async_fire(
+                        EVENT_OVERHEAT,
+                        {
+                            "entry_id": self.entry.entry_id,
+                            "operator": self.operator,
+                            "temperature_c": temp_c,
+                            "threshold_c": thresh,
+                        },
+                    )
+                if cfg.get("alert_overheat"):
+                    await self._async_send_notification(
+                        f"DomoLink Box — Surchauffe ({box_name})",
+                        f"Température critique détectée : {temp_c:.1f} °C (seuil {thresh:.0f} °C).",
+                    )
+            elif temp_c < thresh - 4.0:
+                self._overheat_alerted = False
+
+        # 3. Missed call event & notification
+        cur_missed = snap.missed_calls_count
+        if self._prev_missed_calls is not None and cur_missed > self._prev_missed_calls:
+            latest = next((c for c in snap.calls if c.direction == "missed"), None)
+            if bus is not None:
+                bus.async_fire(
+                    EVENT_MISSED_CALL,
+                    {
+                        "entry_id": self.entry.entry_id,
+                        "operator": self.operator,
+                        "missed_count": cur_missed,
+                        "number": latest.number if latest else None,
+                        "is_spam": latest.is_spam if latest else False,
+                    },
+                )
+            if cfg.get("alert_missed_call"):
+                caller = (
+                    f"{latest.contact_name or latest.number}"
+                    + (" (Démarchage probable)" if latest.is_spam else "")
+                    if latest
+                    else f"{cur_missed} appel(s)"
+                )
+                await self._async_send_notification(
+                    f"DomoLink Box — Appel manqué ({box_name})",
+                    f"Nouvel appel manqué : {caller}.",
+                )
+        self._prev_missed_calls = cur_missed
+
+        # 4. Opt-in WAN auto-healing watchdog (max 1 reboot per 6 hours)
+        if (
+            cfg.get("wan_watchdog_enabled")
+            and not snap.wan.connected
+            and self._outage_started_at is not None
+        ):
+            outage_min = (time.monotonic() - self._outage_started_at) / 60.0
+            min_required = int(cfg.get("wan_watchdog_minutes") or 5)
+            cooldown_ok = (time.monotonic() - self._last_watchdog_reboot_ts) >= 21600.0
+            if outage_min >= min_required and cooldown_ok:
+                _, dns_ok = await async_probe_ping_and_dns(timeout=2.0)
+                if not dns_ok:
+                    self._last_watchdog_reboot_ts = time.monotonic()
+                    _LOGGER.warning(
+                        "WAN Watchdog: %s offline for %.1f min (DNS down), triggering auto-reboot",
+                        box_name,
+                        outage_min,
+                    )
+                    try:
+                        await self.driver.async_reboot()
+                        await self._async_send_notification(
+                            f"DomoLink Box — Watchdog WAN ({box_name})",
+                            f"Connexion coupée depuis {int(outage_min)} min : redémarrage automatique lancé.",
+                        )
+                    except Exception as err:
+                        _LOGGER.warning("WAN Watchdog reboot failed: %s", err)
 
     async def _async_update_data(self) -> BoxSnapshot:
         """Fetch latest router state from local driver."""
@@ -684,6 +838,19 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                             "connected": False,
                         },
                     )
+                    bus.async_fire(
+                        EVENT_WAN_OUTAGE,
+                        {
+                            "entry_id": self.entry.entry_id,
+                            "operator": self.operator,
+                            "link_type": snap.wan.link_type,
+                        },
+                    )
+                if self.store.get_alert_settings().get("alert_wan_outage"):
+                    await self._async_send_notification(
+                        f"DomoLink Box — Coupure Internet ({snap.device.model_name})",
+                        f"Lien WAN ({snap.wan.link_type}) déconnecté.",
+                    )
             elif not self._prev_wan_connected and snap.wan.connected:
                 dur = (
                     int(time.monotonic() - self._outage_started_at)
@@ -709,6 +876,20 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                             "connected": True,
                             "duration_s": dur,
                         },
+                    )
+                    bus.async_fire(
+                        EVENT_WAN_RESTORED,
+                        {
+                            "entry_id": self.entry.entry_id,
+                            "operator": self.operator,
+                            "duration_s": dur,
+                        },
+                    )
+                if self.store.get_alert_settings().get("alert_wan_outage"):
+                    dur_txt = f" (durée : {dur} s)" if dur is not None else ""
+                    await self._async_send_notification(
+                        f"DomoLink Box — Internet rétabli ({snap.device.model_name})",
+                        f"Connexion WAN rétablie{dur_txt}.",
                     )
 
         if (
@@ -871,8 +1052,53 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             if h.parent_node_id and h.parent_node_id in rep_name_by_id:
                 h.parent_node_name = rep_name_by_id[h.parent_node_id]
 
+        # Classify WAN IPv4 (Full-Stack vs CGNAT vs Private) & derive IPv6 /64 prefix
+        if snap.wan.ipv4_address:
+            is_cg, ip_type = classify_wan_ipv4(snap.wan.ipv4_address)
+            snap.wan.is_cgnat = is_cg
+            snap.wan.ipv4_type = ip_type
+        if snap.wan.ipv6_address and not snap.wan.ipv6_prefix:
+            snap.wan.ipv6_prefix = extract_ipv6_prefix(snap.wan.ipv6_address)
+
+        # Tag ARCEP telemarketing spam prefixes 100% locally on telephony call log
+        for call_entry in snap.calls:
+            is_spam, spam_reason = is_arcep_spam_number(call_entry.number)
+            call_entry.is_spam = is_spam
+            call_entry.spam_reason = spam_reason
+
+        # Compute Wi-Fi channel optimization advice if radios are reported
+        if snap.wifi.radios and not snap.wifi.channel_advice:
+            snap.wifi.channel_advice = compute_wifi_channel_advice(snap.wifi.radios)
+            if snap.wifi.channel_advice:
+                snap.capabilities.supports_wifi_channel_advice = True
+
+        # Track LAN host IP changes
+        changed_ips = await self.store.async_track_host_ips(
+            {h.mac: h.ipv4 for h in snap.hosts if h.mac and h.ipv4}
+        )
+        for h in snap.hosts:
+            if h.mac in changed_ips:
+                h.ip_changed = True
+                h.previous_ipv4 = changed_ips[h.mac]
+                if bus is not None:
+                    bus.async_fire(
+                        EVENT_IP_CHANGED,
+                        {
+                            "entry_id": self.entry.entry_id,
+                            "operator": self.operator,
+                            "mac": h.mac,
+                            "hostname": h.hostname,
+                            "previous_ipv4": h.previous_ipv4,
+                            "ipv4": h.ipv4,
+                        },
+                    )
+
+        snap.outage_stats = self.store.get_outage_stats()
+        snap.alert_settings = self.store.get_alert_settings()
+
         snap.audit_score, snap.audit_issues = compute_network_audit(snap)
         await self._evaluate_wifi_schedule(snap)
+        await self._evaluate_alerts_and_watchdog(snap, newly_detected)
         await self._evaluate_speedtest_schedule()
         await self._evaluate_reboot_schedule(snap)
         return snap
@@ -1096,3 +1322,72 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         self._fire_shield_event(locked=False, reason=reason, rule_ids=reenabled_ids)
         await self.async_request_refresh()
         return reenabled_ids
+
+    async def async_pause_family_profile(self, profile_id: str, minutes: int) -> dict[str, Any]:
+        """Temporarily pause (minutes > 0) or immediately resume (minutes <= 0) a family profile."""
+        if minutes > 0:
+            until_iso = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
+            prof = await self.store.async_set_family_profile_pause(profile_id, until_iso, True)
+            if prof is None:
+                raise BoxDriverError(f"Family profile not found: {profile_id}")
+            await self.async_set_family_profile_block(profile_id, True)
+            return prof
+        prof = await self.store.async_set_family_profile_pause(profile_id, None, False)
+        if prof is None:
+            raise BoxDriverError(f"Family profile not found: {profile_id}")
+        await self.async_set_family_profile_block(profile_id, False)
+        return prof
+
+    async def async_save_alert_settings(self, settings: dict[str, Any]) -> dict[str, Any]:
+        """Save alert notifications & WAN watchdog settings and update live snapshot."""
+        saved = await self.store.async_save_alert_settings(settings)
+        if self.data is not None:
+            self.data.alert_settings = dict(saved)
+            self.async_set_updated_data(self.data)
+        return saved
+
+    async def async_reset_outages(self) -> None:
+        """Reset recorded WAN outage history and uptime buckets."""
+        await self.store.async_reset_outages()
+        if self.data is not None:
+            self.data.outage_stats = self.store.get_outage_stats()
+            self.async_set_updated_data(self.data)
+
+    async def async_forget_known_hosts(self) -> None:
+        """Clear known/unacknowledged hosts list and re-seed on next refresh."""
+        await self.store.async_forget_known_hosts()
+        await self.async_request_refresh()
+
+    def build_network_export(self) -> dict[str, Any]:
+        """Build a clean, secret-free JSON snapshot of the LAN configuration for backup."""
+        snap = self.data
+        return {
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "operator": self.operator,
+            "model": snap.device.model_name if snap else "",
+            "firmware": snap.device.firmware_version if snap else "",
+            "wan": {
+                "link_type": snap.wan.link_type if snap else "unknown",
+                "ipv4_type": snap.wan.ipv4_type if snap else None,
+                "is_cgnat": snap.wan.is_cgnat if snap else None,
+                "ipv6_prefix": snap.wan.ipv6_prefix if snap else None,
+            },
+            "static_dhcp_leases": [
+                asdict(lease) for lease in (snap.dhcp_leases if snap else [])
+            ],
+            "nat_rules": [asdict(rule) for rule in (snap.nat_rules if snap else [])],
+            "aliases": dict(self.store.data.get("aliases") or {}),
+            "family_profiles": self.store.get_family_profiles(),
+            "alert_settings": self.store.get_alert_settings(),
+            "hosts_summary": [
+                {
+                    "mac": h.mac,
+                    "hostname": h.hostname,
+                    "ipv4": h.ipv4,
+                    "connection_type": h.connection_type,
+                    "vlan": h.vlan,
+                    "custom_tag": h.custom_tag,
+                }
+                for h in (snap.hosts if snap else [])
+            ],
+        }

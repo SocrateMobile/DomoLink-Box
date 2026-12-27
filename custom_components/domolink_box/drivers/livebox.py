@@ -1062,7 +1062,8 @@ class LiveboxDriver(BaseBoxDriver):
             supports_wifi_toggle=True,
             supports_guest_wifi=bool(guest_st),
             supports_guest_wifi_qr=bool(wifi.guest_ssid and wifi.guest_key),
-            supports_led_toggle=False,
+            supports_guest_password_write=bool(guest_st),
+            supports_led_toggle=True,
             supports_wps=True,
             supports_call_log=isinstance(raw_calls, list),
             supports_temperature=False,
@@ -1109,6 +1110,38 @@ class LiveboxDriver(BaseBoxDriver):
     async def async_start_wps(self) -> None:
         """Trigger a 120s WPS Push-Button pairing window on Livebox."""
         await self._ws_call("NMC.Wifi", "startPairing", {})
+
+    async def async_set_led(self, enabled: bool) -> None:
+        """Toggle Livebox 6/7/S front screen / LEDs."""
+        try:
+            await self._ws_call(
+                "Screen",
+                "setShowWifiPassword",
+                {"Enable": bool(enabled)},
+            )
+            await self._ws_call(
+                "NMC.LED",
+                "set",
+                {"State": "On" if enabled else "Off"},
+            )
+        except BoxDriverError:
+            await self._ws_call(
+                "NMC.LED",
+                "set",
+                {"Enable": bool(enabled)},
+            )
+
+    async def async_set_guest_wifi_password(
+        self, password: str, duration_hours: int = 0
+    ) -> None:
+        """Rotate or customize the Livebox Guest Wi-Fi passphrase."""
+        clean_pw = password.strip()
+        if len(clean_pw) < 8:
+            raise BoxDriverError("La clé Wi-Fi invité doit contenir au moins 8 caractères")
+        payload: dict[str, Any] = {"Enable": True, "KeyPassPhrase": clean_pw}
+        if duration_hours > 0:
+            payload["ActivationTimer"] = int(duration_hours) * 3600
+        await self._ws_call("NMC.Guest", "set", payload)
 
     async def async_reboot(self) -> None:
         """Trigger Livebox reboot."""

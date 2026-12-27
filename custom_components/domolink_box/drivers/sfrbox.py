@@ -338,8 +338,12 @@ class SfrBoxDriver(BaseBoxDriver):
         return "granted", str(validated)
 
     async def async_authenticate(self) -> None:
-        """Obtain and validate an SFR Box session token via HMAC-SHA256 or WPS button token."""
+        """Obtain and validate an SFR Box session token via HMAC-SHA256, WPS button, or public read-only."""
         if not self.password:
+            if self.username == "__readonly__":
+                # Public read-only mode (system.getInfo / wan.getInfo / ftth.getInfo) without credentials
+                await self._xml_call("system.getInfo", require_auth=False)
+                return
             if not self.token:
                 raise BoxAuthError("SFR Box admin password or WPS button token is required")
             # Validate stored button-paired token without regenerating a password hash

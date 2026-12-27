@@ -815,3 +815,201 @@ async def async_diag_traceroute(target: str, max_hops: int = 12) -> dict[str, An
         "hops": hops,
         "raw": (stdout or stderr)[:3000],
     }
+
+
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+# Official French ARCEP telemarketing prefixes (2023+ numbering plan, 100% local)
+_ARCEP_SPAM_PREFIXES_4 = (
+    "0162",
+    "0163",
+    "0270",
+    "0271",
+    "0377",
+    "0378",
+    "0424",
+    "0425",
+    "0568",
+    "0569",
+    "0948",
+    "0949",
+)
+_ARCEP_SPAM_PREFIXES_5 = ("09475", "09476", "09477", "09478", "09479")
+
+_COMMON_LAN_PORTS: tuple[tuple[int, str], ...] = (
+    (22, "SSH"),
+    (53, "DNS"),
+    (80, "HTTP"),
+    (443, "HTTPS"),
+    (445, "SMB"),
+    (554, "RTSP"),
+    (1883, "MQTT"),
+    (3389, "RDP"),
+    (5000, "UPnP / Synology"),
+    (8000, "HTTP Alt"),
+    (8080, "HTTP Proxy"),
+    (8123, "Home Assistant"),
+    (8443, "HTTPS Alt"),
+)
+
+
+def classify_wan_ipv4(ip: str | None) -> tuple[bool | None, str | None]:
+    """Classify WAN IPv4 as Full-Stack public, CGNAT (100.64.0.0/10), or private RFC1918."""
+    if not ip:
+        return None, None
+    try:
+        addr = ipaddress.ip_address(ip.strip())
+    except ValueError:
+        return None, None
+    if not isinstance(addr, ipaddress.IPv4Address):
+        return None, None
+    if addr in _CGNAT_NET:
+        return True, "cgnat"
+    if addr.is_private or addr.is_loopback or addr.is_link_local:
+        return True, "private"
+    return False, "full_stack"
+
+
+def extract_ipv6_prefix(ipv6: str | None) -> str | None:
+    """Derive a /64 display prefix from a global WAN IPv6 address."""
+    if not ipv6:
+        return None
+    raw = ipv6.strip()
+    if "/" in raw:
+        return raw
+    try:
+        addr = ipaddress.ip_address(raw)
+        if isinstance(addr, ipaddress.IPv6Address) and not addr.is_link_local:
+            net = ipaddress.ip_network(f"{addr}/64", strict=False)
+            return str(net)
+    except ValueError:
+        return None
+    return None
+
+
+def is_arcep_spam_number(number: str | None) -> tuple[bool, str | None]:
+    """Detect French ARCEP telemarketing prefixes 100% locally (zero external API)."""
+    if not number:
+        return False, None
+    digits = re.sub(r"\D+", "", number.strip())
+    if digits.startswith("0033"):
+        digits = "0" + digits[4:]
+    elif digits.startswith("33") and len(digits) == 11:
+        digits = "0" + digits[2:]
+    if len(digits) < 9:
+        return False, None
+    if digits.startswith(_ARCEP_SPAM_PREFIXES_5):
+        return True, f"Préfixe démarchage ARCEP ({digits[:5]})"
+    if digits.startswith(_ARCEP_SPAM_PREFIXES_4):
+        return True, f"Préfixe démarchage ARCEP ({digits[:4]})"
+    return False, None
+
+
+async def async_scan_lan_ports(
+    ip: str,
+    ports: tuple[tuple[int, str], ...] = _COMMON_LAN_PORTS,
+    timeout: float = 0.5,
+) -> list[dict[str, Any]]:
+    """Scan common TCP ports on a strictly private LAN IPv4 host (never scans public WAN)."""
+    try:
+        addr = ipaddress.ip_address(ip.strip())
+    except ValueError as err:
+        raise ValueError(f"Invalid IP address: {ip}") from err
+    if not (addr.is_private or addr.is_link_local):
+        raise ValueError("LAN port scan is strictly restricted to private LAN addresses")
+
+    async def _probe(port: int, service: str) -> dict[str, Any] | None:
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(str(addr), port),
+                timeout=timeout,
+            )
+            writer.close()
+            try:
+                await asyncio.wait_for(writer.wait_closed(), timeout=0.2)
+            except Exception:
+                pass
+            return {"port": port, "service": service, "open": True}
+        except Exception:
+            return None
+
+    results = await asyncio.gather(*(_probe(p, svc) for p, svc in ports))
+    return [r for r in results if r is not None]
+
+
+def compute_wifi_channel_advice(
+    radios: list[Any],
+    neighbors: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Compute actionable Wi-Fi channel optimization advice from radios and optional neighbor scan."""
+    advice: list[dict[str, Any]] = []
+    neighbor_counts: dict[int, int] = {}
+    for nb in neighbors or []:
+        if not isinstance(nb, dict):
+            continue
+        ch = nb.get("channel")
+        if isinstance(ch, int) and ch > 0:
+            neighbor_counts[ch] = neighbor_counts.get(ch, 0) + 1
+
+    for radio in radios or []:
+        band = str(getattr(radio, "band", "") or "")
+        ch = getattr(radio, "channel", None)
+        width = getattr(radio, "width_mhz", None)
+        if not ch:
+            continue
+        band_l = band.lower()
+        if "2.4" in band_l or "2d4" in band_l:
+            if ch not in (1, 6, 11):
+                best = min((1, 6, 11), key=lambda c: neighbor_counts.get(c, 0))
+                advice.append(
+                    {
+                        "band": band,
+                        "current_channel": ch,
+                        "status": "warning",
+                        "recommended_channel": best,
+                        "detail": (
+                            f"Canal {ch} en 2.4 GHz chevauche les canaux voisins ; "
+                            f"privilégiez le canal {best} (1, 6 ou 11 uniquement)."
+                        ),
+                    }
+                )
+            elif neighbor_counts.get(ch, 0) >= 4:
+                best = min((1, 6, 11), key=lambda c: neighbor_counts.get(c, 0))
+                advice.append(
+                    {
+                        "band": band,
+                        "current_channel": ch,
+                        "status": "warning" if best != ch else "ok",
+                        "recommended_channel": best,
+                        "detail": (
+                            f"{neighbor_counts[ch]} réseaux voisins sur le canal {ch}"
+                            + (f" — canal {best} moins encombré ({neighbor_counts.get(best, 0)} voisins)." if best != ch else ".")
+                        ),
+                    }
+                )
+            else:
+                advice.append(
+                    {
+                        "band": band,
+                        "current_channel": ch,
+                        "status": "ok",
+                        "recommended_channel": ch,
+                        "detail": f"Canal {ch} optimal en 2.4 GHz ({width or 20} MHz).",
+                    }
+                )
+        elif "5" in band_l:
+            is_dfs = 52 <= ch <= 144
+            advice.append(
+                {
+                    "band": band,
+                    "current_channel": ch,
+                    "status": "info" if is_dfs else "ok",
+                    "recommended_channel": 36 if is_dfs and neighbor_counts.get(36, 0) <= neighbor_counts.get(ch, 0) else ch,
+                    "detail": (
+                        f"Canal DFS {ch} (5 GHz, {width or 80} MHz) — peut couper brièvement en cas de radar météo."
+                        if is_dfs
+                        else f"Canal {ch} non-DFS optimal en 5 GHz ({width or 80} MHz)."
+                    ),
+                }
+            )
+    return advice

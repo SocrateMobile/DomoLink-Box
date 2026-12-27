@@ -174,6 +174,26 @@ class BaseBoxDriver(ABC):
             f"Front-panel LED control is not supported on {self.operator}"
         )
 
+    async def async_set_guest_wifi_password(
+        self, password: str, duration_hours: int = 0
+    ) -> None:
+        """Rotate or customize the guest Wi-Fi passphrase (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"Guest Wi-Fi password rotation is not supported on {self.operator}"
+        )
+
+    async def async_power_cycle_poe(self, device_mac: str, port_idx: int) -> None:
+        """Power-cycle a PoE switch/gateway port (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"PoE power cycle is not supported on {self.operator}"
+        )
+
+    async def async_locate_device(self, device_mac: str, enabled: bool = True) -> None:
+        """Toggle physical LED locate mode on a router/AP/switch (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"Device locate mode is not supported on {self.operator}"
+        )
+
     async def async_send_player_command(
         self, player: TvPlayer, command: RemoteCommand
     ) -> None:

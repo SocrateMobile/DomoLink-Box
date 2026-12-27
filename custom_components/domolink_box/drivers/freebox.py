@@ -465,6 +465,10 @@ class FreeboxDriver(BaseBoxDriver):
             phone_raw,
             vpn_wg_raw,
             upnp_raw,
+            dl_stats_raw,
+            vms_raw,
+            raid_raw,
+            wifi_neighbors_raw,
         ) = await asyncio.gather(
             self._raw_request("GET", "connection/"),
             self._raw_request("GET", "system/"),
@@ -491,6 +495,10 @@ class FreeboxDriver(BaseBoxDriver):
             self._optional_get("phone/"),
             self._optional_get("vpn/wireguard/"),
             self._optional_get("upnp/igd/config/"),
+            self._optional_get("downloads/stats/"),
+            self._optional_get("vm/"),
+            self._optional_get("storage/raid/"),
+            self._optional_get("wifi/ap/0/neighbors/"),
         )
 
         conn = conn_resp.get("result") or {}
@@ -585,6 +593,7 @@ class FreeboxDriver(BaseBoxDriver):
         else:
             wifi_enabled = False
         ssid_primary: str | None = None
+        primary_key: str | None = None
         bands: list[str] = []
         if isinstance(wifi_bss, list):
             for idx, bss in enumerate(wifi_bss):
@@ -595,6 +604,8 @@ class FreeboxDriver(BaseBoxDriver):
                 if cfg.get("enabled") or st.get("state") == "active":
                     if not ssid_primary and cfg.get("ssid"):
                         ssid_primary = str(cfg["ssid"])
+                    if not primary_key and cfg.get("key"):
+                        primary_key = str(cfg["key"])
                     if not self._primary_bssid:
                         cand_bssid = str(bss.get("id") or bss.get("bssid") or "").strip()
                         if cand_bssid:
@@ -1082,7 +1093,8 @@ class FreeboxDriver(BaseBoxDriver):
             supports_wifi_toggle=True,
             supports_guest_wifi=isinstance(custom_keys, list),
             supports_guest_wifi_qr=bool(guest_ssid and guest_key),
-            supports_led_toggle=False,
+            supports_guest_password_write=isinstance(custom_keys, list),
+            supports_led_toggle=True,
             supports_wps=True,
             supports_call_log=isinstance(call_logs, list),
             supports_temperature=(cpu_temp is not None),
@@ -1192,6 +1204,52 @@ class FreeboxDriver(BaseBoxDriver):
 
         exposure = self._build_exposure(conn_cfg, vpn_wg_raw, upnp_raw, nat_rules)
 
+        # Freebox OS Extended telemetry (downloads, VMs, RAID, WireGuard)
+        freebox_extras: dict[str, Any] = {}
+        if isinstance(dl_stats_raw, dict):
+            freebox_extras["downloads"] = {
+                "nb_tasks_active": safe_int(dl_stats_raw.get("nb_tasks_active")),
+                "nb_tasks_downloading": safe_int(dl_stats_raw.get("nb_tasks_downloading")),
+                "nb_tasks_seeding": safe_int(dl_stats_raw.get("nb_tasks_seeding")),
+                "rx_rate_kbps": round(safe_float(dl_stats_raw.get("rx_rate")) * 8.0 / 1000.0, 1),
+                "tx_rate_kbps": round(safe_float(dl_stats_raw.get("tx_rate")) * 8.0 / 1000.0, 1),
+            }
+        if isinstance(vms_raw, list):
+            freebox_extras["vms"] = [
+                {
+                    "id": vm.get("id"),
+                    "name": str(vm.get("name") or f"VM {vm.get('id')}"),
+                    "status": str(vm.get("status") or "unknown"),
+                    "vcpus": safe_int(vm.get("vcpus")),
+                    "memory_mb": safe_int(vm.get("memory")),
+                }
+                for vm in vms_raw
+                if isinstance(vm, dict)
+            ]
+        if isinstance(raid_raw, list) and raid_raw:
+            freebox_extras["raid"] = [
+                {
+                    "id": r.get("id"),
+                    "name": str(r.get("name") or "RAID"),
+                    "level": safe_int(r.get("level")),
+                    "state": str(r.get("state") or "unknown"),
+                    "degraded": bool(r.get("degraded", False)),
+                }
+                for r in raid_raw
+                if isinstance(r, dict)
+            ]
+        if isinstance(vpn_wg_raw, dict):
+            freebox_extras["wireguard_enabled"] = bool(vpn_wg_raw.get("enabled", False))
+
+        if primary_key:
+            wifi.primary_key = primary_key
+        if isinstance(wifi_neighbors_raw, list) and wifi.radios:
+            from ..network_tools import compute_wifi_channel_advice
+
+            wifi.channel_advice = compute_wifi_channel_advice(wifi.radios, wifi_neighbors_raw)
+            if wifi.channel_advice:
+                capabilities.supports_wifi_channel_advice = True
+
         return BoxSnapshot(
             device=device,
             capabilities=capabilities,
@@ -1207,6 +1265,7 @@ class FreeboxDriver(BaseBoxDriver):
             disks=disks,
             physical_ports=physical_ports,
             exposure=exposure,
+            freebox_extras=freebox_extras,
         )
 
     @staticmethod
@@ -1248,6 +1307,33 @@ class FreeboxDriver(BaseBoxDriver):
                 else None
             ),
             exposed_ports=exposed_ports,
+        )
+
+    async def async_set_led(self, enabled: bool) -> None:
+        """Adjust Freebox LCD display brightness (100% on / 0% off)."""
+        await self._raw_request(
+            "PUT",
+            "lcd/config/",
+            json_body={"brightness": 100 if enabled else 0},
+        )
+
+    async def async_set_guest_wifi_password(
+        self, password: str, duration_hours: int = 0
+    ) -> None:
+        """Create/rotate a Freebox guest Wi-Fi custom key with optional expiration."""
+        clean_pw = password.strip()
+        if len(clean_pw) < 8:
+            raise BoxDriverError("La clé Wi-Fi invité doit contenir au moins 8 caractères")
+        params: dict[str, Any] = {
+            "key": clean_pw,
+            "access_type": "net_only",
+            "max_use_count": 0,
+            "duration": max(0, int(duration_hours)) * 3600,
+        }
+        await self._raw_request(
+            "POST",
+            "wifi/custom_key/",
+            json_body={"description": "DomoLink Invité", "params": params},
         )
 
     async def async_start_wps(self) -> None:

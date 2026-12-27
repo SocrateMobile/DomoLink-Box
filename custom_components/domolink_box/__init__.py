@@ -52,20 +52,29 @@ from .const import (
     WS_DELETE_NAT_RULE,
     WS_DELETE_SMS,
     WS_DELETE_STATIC_LEASE,
+    WS_EXPORT_NETWORK_CONFIG,
+    WS_FORGET_KNOWN_HOSTS,
     WS_GET_CARD_DATA,
     WS_GET_SNAPSHOT,
     WS_GET_SPEEDTEST_SERVERS,
     WS_GET_SPEEDTEST_STATUS,
+    WS_LOCATE_DEVICE,
+    WS_PAUSE_FAMILY_PROFILE,
     WS_PLAYER_COMMAND,
+    WS_POE_CYCLE,
     WS_REBOOT,
     WS_REBOOT_REPEATER,
     WS_REFRESH_NOW,
+    WS_RESET_OUTAGES,
     WS_RUN_NETWORK_DIAG,
     WS_RUN_SPEEDTEST,
+    WS_SAVE_ALERT_SETTINGS,
     WS_SAVE_FAMILY_PROFILE,
     WS_SAVE_SCHEDULES,
+    WS_SCAN_HOST_PORTS,
     WS_SEND_SMS,
     WS_SET_FAMILY_PROFILE_BLOCK,
+    WS_SET_GUEST_WIFI_PASSWORD,
     WS_SET_HOST_ALIAS,
     WS_SET_HOST_BLOCK,
     WS_SET_LED,
@@ -1068,6 +1077,222 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
 
     @websocket_api.websocket_command(
         {
+            vol.Required("type"): WS_PAUSE_FAMILY_PROFILE,
+            vol.Optional("entry_id"): str,
+            vol.Required("profile_id"): str,
+            vol.Required("minutes"): vol.Coerce(int),
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_pause_family_profile(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            prof = await coords[0][1].async_pause_family_profile(
+                str(msg["profile_id"]), int(msg["minutes"])
+            )
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True, "profile": prof})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SCAN_HOST_PORTS,
+            vol.Optional("entry_id"): str,
+            vol.Required("ip"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_scan_host_ports(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        from .network_tools import async_scan_lan_ports
+
+        try:
+            ports = await async_scan_lan_ports(str(msg["ip"]))
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid_ip", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True, "ip": str(msg["ip"]), "open_ports": ports})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_EXPORT_NETWORK_CONFIG,
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_export_network_config(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        connection.send_result(msg["id"], {"ok": True, "export": coords[0][1].build_network_export()})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_POE_CYCLE,
+            vol.Optional("entry_id"): str,
+            vol.Optional("device_mac", default=""): str,
+            vol.Required("port_idx"): vol.Coerce(int),
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_poe_cycle(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].driver.async_power_cycle_poe(
+                str(msg.get("device_mac") or ""), int(msg["port_idx"])
+            )
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_LOCATE_DEVICE,
+            vol.Optional("entry_id"): str,
+            vol.Optional("device_mac", default=""): str,
+            vol.Optional("enabled", default=True): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_locate_device(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].driver.async_locate_device(
+                str(msg.get("device_mac") or ""), bool(msg.get("enabled", True))
+            )
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SET_GUEST_WIFI_PASSWORD,
+            vol.Optional("entry_id"): str,
+            vol.Required("password"): str,
+            vol.Optional("duration_hours", default=0): vol.Coerce(int),
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_guest_wifi_password(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].driver.async_set_guest_wifi_password(
+                str(msg["password"]), int(msg.get("duration_hours") or 0)
+            )
+            await coords[0][1].async_request_refresh()
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SAVE_ALERT_SETTINGS,
+            vol.Optional("entry_id"): str,
+            vol.Required("settings"): dict,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_save_alert_settings(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        saved = await coords[0][1].async_save_alert_settings(dict(msg["settings"]))
+        connection.send_result(msg["id"], {"ok": True, "alert_settings": saved})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_RESET_OUTAGES,
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_reset_outages(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        await coords[0][1].async_reset_outages()
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_FORGET_KNOWN_HOSTS,
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_forget_known_hosts(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        await coords[0][1].async_forget_known_hosts()
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
             vol.Required("type"): WS_DELETE_FAMILY_PROFILE,
             vol.Optional("entry_id"): str,
             vol.Required("profile_id"): str,
@@ -1237,6 +1462,222 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
         )
         connection.send_result(msg["id"], {"ok": True})
 
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_PAUSE_FAMILY_PROFILE,
+            vol.Optional("entry_id"): str,
+            vol.Required("profile_id"): str,
+            vol.Required("minutes"): vol.Coerce(int),
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_pause_family_profile(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            prof = await coords[0][1].async_pause_family_profile(
+                str(msg["profile_id"]), int(msg["minutes"])
+            )
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True, "profile": prof})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SCAN_HOST_PORTS,
+            vol.Optional("entry_id"): str,
+            vol.Required("ip"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_scan_host_ports(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        from .network_tools import async_scan_lan_ports
+
+        try:
+            ports = await async_scan_lan_ports(str(msg["ip"]))
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid_ip", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True, "ip": str(msg["ip"]), "open_ports": ports})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_EXPORT_NETWORK_CONFIG,
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_export_network_config(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        connection.send_result(msg["id"], {"ok": True, "export": coords[0][1].build_network_export()})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_POE_CYCLE,
+            vol.Optional("entry_id"): str,
+            vol.Optional("device_mac", default=""): str,
+            vol.Required("port_idx"): vol.Coerce(int),
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_poe_cycle(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].driver.async_power_cycle_poe(
+                str(msg.get("device_mac") or ""), int(msg["port_idx"])
+            )
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_LOCATE_DEVICE,
+            vol.Optional("entry_id"): str,
+            vol.Optional("device_mac", default=""): str,
+            vol.Optional("enabled", default=True): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_locate_device(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].driver.async_locate_device(
+                str(msg.get("device_mac") or ""), bool(msg.get("enabled", True))
+            )
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SET_GUEST_WIFI_PASSWORD,
+            vol.Optional("entry_id"): str,
+            vol.Required("password"): str,
+            vol.Optional("duration_hours", default=0): vol.Coerce(int),
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_guest_wifi_password(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].driver.async_set_guest_wifi_password(
+                str(msg["password"]), int(msg.get("duration_hours") or 0)
+            )
+            await coords[0][1].async_request_refresh()
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SAVE_ALERT_SETTINGS,
+            vol.Optional("entry_id"): str,
+            vol.Required("settings"): dict,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_save_alert_settings(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        saved = await coords[0][1].async_save_alert_settings(dict(msg["settings"]))
+        connection.send_result(msg["id"], {"ok": True, "alert_settings": saved})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_RESET_OUTAGES,
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_reset_outages(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        await coords[0][1].async_reset_outages()
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_FORGET_KNOWN_HOSTS,
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_forget_known_hosts(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        await coords[0][1].async_forget_known_hosts()
+        connection.send_result(msg["id"], {"ok": True})
+
     websocket_api.async_register_command(hass, ws_get_snapshot)
     websocket_api.async_register_command(hass, ws_get_card_data)
     websocket_api.async_register_command(hass, ws_set_wifi)
@@ -1270,6 +1711,15 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_shield_lockdown)
     websocket_api.async_register_command(hass, ws_shield_release)
     websocket_api.async_register_command(hass, ws_set_nat_rule_enabled)
+    websocket_api.async_register_command(hass, ws_pause_family_profile)
+    websocket_api.async_register_command(hass, ws_scan_host_ports)
+    websocket_api.async_register_command(hass, ws_export_network_config)
+    websocket_api.async_register_command(hass, ws_poe_cycle)
+    websocket_api.async_register_command(hass, ws_locate_device)
+    websocket_api.async_register_command(hass, ws_set_guest_wifi_password)
+    websocket_api.async_register_command(hass, ws_save_alert_settings)
+    websocket_api.async_register_command(hass, ws_reset_outages)
+    websocket_api.async_register_command(hass, ws_forget_known_hosts)
     domain_data["ws_registered"] = True
 
 
@@ -1390,11 +1840,21 @@ def _register_services(hass: HomeAssistant) -> None:
         for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
             await coord.async_set_nat_rule_enabled(rule_id, enabled)
 
+    async def handle_reset_outages(call: ServiceCall) -> None:
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.async_reset_outages()
+
+    async def handle_forget_known_hosts(call: ServiceCall) -> None:
+        for _, coord in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coord.async_forget_known_hosts()
+
     hass.services.async_register(DOMAIN, SERVICE_SHIELD_LOCKDOWN, handle_shield_lockdown)
     hass.services.async_register(DOMAIN, SERVICE_SHIELD_RELEASE, handle_shield_release)
     hass.services.async_register(
         DOMAIN, SERVICE_SET_NAT_RULE_ENABLED, handle_set_nat_rule_enabled
     )
+    hass.services.async_register(DOMAIN, "reset_outages", handle_reset_outages)
+    hass.services.async_register(DOMAIN, "forget_known_hosts", handle_forget_known_hosts)
     domain_data["services_registered"] = True
 
 

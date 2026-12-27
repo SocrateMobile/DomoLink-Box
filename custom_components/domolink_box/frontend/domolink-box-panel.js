@@ -694,12 +694,20 @@ function _renderPhysicalPortsStrip(ports) {
       const led = _portLedColor(isUp, speed);
       const label = pt.name || pt.label || pt.id || pType.toUpperCase();
       const speedText = isUp ? (_formatLinkSpeed(speed) || "Actif") : "Inactif";
+      const poeBadge = pt.poe_enabled
+        ? `<div class="sub" style="font-size:10px;color:#fbbf24;">⚡ PoE${pt.poe_power_w != null ? ` ${pt.poe_power_w}W` : ""}</div>`
+        : "";
+      const poeBtn = pt.can_poe_cycle && pt.port_idx
+        ? `<button class="btn-poe-cycle" data-port-idx="${_escapeHtml(pt.port_idx)}" style="margin-top:4px;padding:2px 6px;font-size:10px;" title="Redémarrer l'alimentation PoE de ce port">↻ PoE</button>`
+        : "";
       const tip = `${label} (${pType.toUpperCase()}) • ${speedText}${pt.device_name ? ` • ${pt.device_name}` : ""}`;
       return `
         <div class="port-chip ${isUp ? "up" : "down"}" title="${_escapeHtml(tip)}">
           ${_renderPortSvg(pType, led, isUp)}
           <div class="port-name">${_escapeHtml(label)}</div>
           <div class="port-speed" style="color:${led};">${_escapeHtml(speedText)}</div>
+          ${poeBadge}
+          ${poeBtn}
         </div>
       `;
     })
@@ -2159,7 +2167,28 @@ class DomoLinkBoxPanel extends HTMLElement {
             <div class="kpi-label">Lien Internet (${_escapeHtml((wan.link_type || "WAN").toUpperCase())})</div>
             <div class="kpi-val">${wan.connected ? '<span class="pill-ok">● Connecté</span>' : '<span class="pill-ko">● Hors ligne</span>'}</div>
             <div class="kpi-meta">IP Interne : <code>${_escapeHtml(dev.lan_ip || "—")}</code></div>
-            <div class="kpi-meta">IPv4 Externe : <code>${_escapeHtml(wan.ipv4_address || "—")}</code></div>
+            <div class="kpi-meta">
+              IPv4 Externe : <code>${_escapeHtml(wan.ipv4_address || "—")}</code>
+              ${
+                wan.ipv4_type === "full_stack"
+                  ? ' <span class="qual-badge" style="color:#34d399;" title="IPv4 publique dédiée (NAT / VPN compatibles)">Full-Stack</span>'
+                  : wan.ipv4_type === "cgnat"
+                    ? ' <span class="qual-badge" style="color:#fbbf24;" title="IPv4 partagée CGNAT (100.64.0.0/10) — redirections de ports entrantes limitées">CGNAT</span>'
+                    : wan.ipv4_type === "private"
+                      ? ' <span class="qual-badge" style="color:#9fb0c3;" title="IPv4 WAN privée (double NAT)">Double NAT</span>'
+                      : ""
+              }
+            </div>
+            ${
+              wan.ipv6_prefix
+                ? `<div class="kpi-meta">Préfixe IPv6 : <code>${_escapeHtml(wan.ipv6_prefix)}</code></div>`
+                : ""
+            }
+            ${
+              box.outage_stats && (box.outage_stats.outages_total > 0)
+                ? `<div class="kpi-meta">Coupures : <strong>${_escapeHtml(box.outage_stats.outages_today || 0)}</strong> auj. • <strong>${_escapeHtml(box.outage_stats.outages_total)}</strong> total</div>`
+                : ""
+            }
             ${_renderUptimeBar48h(box.wan_uptime, wan.connected)}
             ${
               box.wan_uptime && Array.isArray(box.wan_uptime.recent_events) && box.wan_uptime.recent_events.length > 0
@@ -2266,6 +2295,23 @@ class DomoLinkBoxPanel extends HTMLElement {
           </div>
         </div>
         ${_renderPhysicalPortsStrip(box.physical_ports)}
+        ${(() => {
+          const fx = box.freebox_extras || {};
+          const hasDl = fx.downloads && typeof fx.downloads === "object";
+          const hasVms = Array.isArray(fx.vms) && fx.vms.length > 0;
+          const hasRaid = Array.isArray(fx.raid) && fx.raid.length > 0;
+          const hasWg = typeof fx.wireguard_enabled === "boolean";
+          if (!hasDl && !hasVms && !hasRaid && !hasWg) return "";
+          return `<div class="card" style="margin-top:16px;">
+            <strong style="display:block;margin-bottom:8px;">🧩 Freebox OS — Services avancés</strong>
+            <div class="status-pills" style="flex-wrap:wrap;gap:8px;">
+              ${hasDl ? `<span class="status-pill ok">⬇ Téléchargements : ${_escapeHtml(fx.downloads.nb_tasks_active || 0)} actif(s) (${_escapeHtml(_formatRate(fx.downloads.rx_rate_kbps || 0))})</span>` : ""}
+              ${hasWg ? `<span class="status-pill ${fx.wireguard_enabled ? "ok" : ""}">🛡 VPN WireGuard : ${fx.wireguard_enabled ? "Actif" : "Inactif"}</span>` : ""}
+              ${hasVms ? fx.vms.map((v) => `<span class="status-pill ${v.status === "running" ? "ok" : ""}">🖥 VM ${_escapeHtml(v.name)} : ${_escapeHtml(v.status)}</span>`).join("") : ""}
+              ${hasRaid ? fx.raid.map((r) => `<span class="status-pill ${r.degraded ? "ko" : "ok"}">💾 RAID${_escapeHtml(r.level)} ${_escapeHtml(r.name)} : ${r.degraded ? "Dégradé" : _escapeHtml(r.state)}</span>`).join("") : ""}
+            </div>
+          </div>`;
+        })()}
         <div class="grid" style="margin-top:16px;">
           <div class="card">
             <div class="kpi-label">Historique Débit Local</div>
@@ -2447,36 +2493,46 @@ class DomoLinkBoxPanel extends HTMLElement {
         wifi.guest_enabled && wifi.guest_ssid
           ? renderQrSvg(buildWifiQrPayload(wifi.guest_ssid, wifi.guest_key || ""), 180)
           : "";
+      const mainQrSvg =
+        wifi.enabled && wifi.ssid_primary && wifi.primary_key
+          ? renderQrSvg(buildWifiQrPayload(wifi.ssid_primary, wifi.primary_key), 160)
+          : "";
+      const chAdvice = Array.isArray(wifi.channel_advice) ? wifi.channel_advice : [];
       tabContent = `
         <div class="grid">
           <div class="card">
             <div class="kpi-label">Wi-Fi Principal</div>
             <div class="kpi-val">${wifi.enabled ? '<span class="pill-ok">Activé</span>' : '<span class="pill-ko">Désactivé</span>'}</div>
-            <div class="kpi-meta">SSID : <strong>${_escapeHtml(wifi.ssid_primary || "—")}</strong></div>
-            <div class="kpi-meta">Bandes : ${_escapeHtml((wifi.bands_active || []).join(", ") || "—")}</div>
-            ${
-              caps.supports_wifi_toggle || caps.supports_wps
-                ? `<div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
-                    ${
-                      caps.supports_wifi_toggle
-                        ? `<button class="primary" id="btn-wifi-main">${
-                            wifi.enabled ? "Couper le Wi-Fi" : "Allumer le Wi-Fi"
-                          }</button>`
-                        : ""
-                    }
-                    ${
-                      caps.supports_wps
-                        ? (() => {
-                            const rem = this._wpsRemainingSeconds();
-                            return `<button id="btn-wifi-wps" ${this._busy || rem > 0 ? "disabled" : ""}>${
-                              rem > 0 ? `📶 WPS actif (${rem}s)…` : "📶 Appairage WPS (2 min)"
-                            }</button>`;
-                          })()
-                        : ""
-                    }
-                  </div>`
-                : ""
-            }
+            <div class="${mainQrSvg ? "qr-wrap" : ""}">
+              <div>
+                <div class="kpi-meta">SSID : <strong>${_escapeHtml(wifi.ssid_primary || "—")}</strong></div>
+                <div class="kpi-meta">Bandes : ${_escapeHtml((wifi.bands_active || []).join(", ") || "—")}</div>
+                ${
+                  caps.supports_wifi_toggle || caps.supports_wps
+                    ? `<div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
+                        ${
+                          caps.supports_wifi_toggle
+                            ? `<button class="primary" id="btn-wifi-main">${
+                                wifi.enabled ? "Couper le Wi-Fi" : "Allumer le Wi-Fi"
+                              }</button>`
+                            : ""
+                        }
+                        ${
+                          caps.supports_wps
+                            ? (() => {
+                                const rem = this._wpsRemainingSeconds();
+                                return `<button id="btn-wifi-wps" ${this._busy || rem > 0 ? "disabled" : ""}>${
+                                  rem > 0 ? `📶 WPS actif (${rem}s)…` : "📶 Appairage WPS (2 min)"
+                                }</button>`;
+                              })()
+                            : ""
+                        }
+                      </div>`
+                    : ""
+                }
+              </div>
+              ${mainQrSvg ? `<div>${mainQrSvg}<div class="sub" style="text-align:center;font-size:10px;margin-top:4px;">QR Wi-Fi Principal</div></div>` : ""}
+            </div>
           </div>
           <div class="card">
             <div class="kpi-label">Wi-Fi Invité & QR Code Local</div>
@@ -2491,6 +2547,19 @@ class DomoLinkBoxPanel extends HTMLElement {
                           wifi.guest_enabled ? "Désactiver l'accès invité" : "Activer l'accès invité"
                         }</button>
                       </div>
+                      ${
+                        caps.supports_guest_password_write
+                          ? `<div style="margin-top:12px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                              <input id="inp-guest-pw" type="text" placeholder="Nouvelle clé invité (≥8 car.)" style="flex:1 1 150px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 8px;font-size:12px;" />
+                              <select id="sel-guest-dur" style="font-size:12px;">
+                                <option value="0">Permanent</option>
+                                <option value="2">2 h</option>
+                                <option value="24">24 h</option>
+                              </select>
+                              <button id="btn-save-guest-pw" ${this._busy ? "disabled" : ""}>🔑 Changer clé</button>
+                            </div>`
+                          : ""
+                      }
                     </div>
                     ${qrSvg ? `<div>${qrSvg}</div>` : ""}
                   </div>`
@@ -2498,6 +2567,22 @@ class DomoLinkBoxPanel extends HTMLElement {
             }
           </div>
         </div>
+        ${
+          chAdvice.length > 0
+            ? `<div class="card" style="margin-top:16px;">
+                <strong style="display:block;margin-bottom:8px;">📡 Optimisation des Canaux Wi-Fi</strong>
+                ${chAdvice
+                  .map((a) => {
+                    const col = a.status === "warning" ? "#fbbf24" : a.status === "info" ? "#38bdf8" : "#34d399";
+                    return `<div style="padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.03);margin-bottom:6px;border-left:3px solid ${col};">
+                      <strong>${_escapeHtml(a.band)} — Canal ${_escapeHtml(a.current_channel)}</strong>
+                      <div class="sub" style="margin-top:2px;">${_escapeHtml(a.detail)}</div>
+                    </div>`;
+                  })
+                  .join("")}
+              </div>`
+            : ""
+        }
       `;
     } else if (this._activeTab === "calls") {
       tabContent = `
@@ -2536,6 +2621,10 @@ class DomoLinkBoxPanel extends HTMLElement {
                           }</td>
                           <td><strong>${_escapeHtml(c.contact_name || c.number)}</strong>${
                             c.contact_name ? ` <span class="sub">(${_escapeHtml(c.number)})</span>` : ""
+                          }${
+                            c.is_spam
+                              ? ` <span class="qual-badge" style="color:#f87171;" title="${_escapeHtml(c.spam_reason || "Préfixe démarchage ARCEP")}">⚠️ Démarchage ARCEP</span>`
+                              : ""
                           }</td>
                           <td>${_escapeHtml(c.timestamp_iso)}</td>
                           <td>${_escapeHtml(c.duration_seconds)} s</td>
@@ -2633,11 +2722,17 @@ class DomoLinkBoxPanel extends HTMLElement {
                 <div class="kpi-meta">
                   ${r.signal_dbm !== null && r.signal_dbm !== undefined ? `Signal : ${_escapeHtml(r.signal_dbm)} dBm • ` : ""}
                   ${r.connected_clients !== null && r.connected_clients !== undefined ? `Clients : <strong style="color:var(--text)">${_escapeHtml(r.connected_clients)}</strong>` : ""}
+                  ${r.cpu_pct != null ? ` • CPU : ${_escapeHtml(r.cpu_pct)}%` : ""}
+                  ${r.mem_pct != null ? ` • RAM : ${_escapeHtml(r.mem_pct)}%` : ""}
+                  ${r.tx_retries_pct != null ? ` • Retries : ${_escapeHtml(r.tx_retries_pct)}%` : ""}
                   • <span style="color:var(--accent)">Voir les appareils ↗</span>
                 </div>
                 ${
-                  r.can_reboot
-                    ? `<div style="margin-top:12px;"><button class="danger btn-reboot-rep" data-rep="${_escapeHtml(r.id)}">Redémarrer le répéteur</button></div>`
+                  r.can_reboot || r.can_locate
+                    ? `<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+                        ${r.can_locate ? `<button class="btn-locate-rep" data-mac="${_escapeHtml(r.mac || "")}" title="Faire clignoter la LED pour localiser l'équipement">💡 Locate</button>` : ""}
+                        ${r.can_reboot ? `<button class="danger btn-reboot-rep" data-rep="${_escapeHtml(r.id)}">Redémarrer le répéteur</button>` : ""}
+                      </div>`
                     : ""
                 }
               </div>`
@@ -2989,10 +3084,13 @@ class DomoLinkBoxPanel extends HTMLElement {
                               : ""
                           }
                         </div>
-                        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+                        <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
                           <button class="btn-fp-toggle ${isBlk ? "primary" : "danger"}" data-fpid="${_escapeHtml(pf.id)}" data-blocked="${isBlk ? "0" : "1"}" ${this._busy ? "disabled" : ""}>
-                            ${isBlk ? "✓ Rétablir Internet" : "⛔ Couper Internet"}
+                            ${isBlk ? "✓ Rétablir" : "⛔ Couper"}
                           </button>
+                          <button class="btn-fp-pause" data-fpid="${_escapeHtml(pf.id)}" data-min="30" ${this._busy ? "disabled" : ""} title="Pause temporaire 30 min">⏸ 30m</button>
+                          <button class="btn-fp-pause" data-fpid="${_escapeHtml(pf.id)}" data-min="60" ${this._busy ? "disabled" : ""} title="Pause temporaire 1 heure">⏸ 1h</button>
+                          <button class="btn-fp-pause" data-fpid="${_escapeHtml(pf.id)}" data-min="120" ${this._busy ? "disabled" : ""} title="Pause temporaire 2 heures">⏸ 2h</button>
                           <button class="btn-fp-del" data-fpid="${_escapeHtml(pf.id)}" ${this._busy ? "disabled" : ""}>🗑</button>
                         </div>
                       </div>`;
@@ -3037,6 +3135,30 @@ class DomoLinkBoxPanel extends HTMLElement {
             </div>
           </div>
         </div>
+
+        ${(() => {
+          const al = box.alert_settings || {};
+          return `<div class="card" style="margin-bottom:16px;">
+            <strong>🔔 Alertes Automatiques, Watchdog WAN &amp; Sauvegarde</strong>
+            <div class="sub" style="margin-top:4px;">Recevez des alertes Home Assistant, activez l'auto-guérison WAN ou exportez la configuration réseau.</div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;align-items:center;">
+              <input id="inp-alert-svc" type="text" value="${_escapeHtml(al.notify_service || "")}" placeholder="Service notify (ex: notify.mobile_app_iphone)" style="flex:1 1 240px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 12px;" />
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input id="chk-al-newdev" type="checkbox" ${al.alert_new_device ? "checked" : ""} /> Nouvel appareil</label>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input id="chk-al-wan" type="checkbox" ${al.alert_wan_outage ? "checked" : ""} /> Coupure WAN</label>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input id="chk-al-call" type="checkbox" ${al.alert_missed_call ? "checked" : ""} /> Appel manqué</label>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input id="chk-al-heat" type="checkbox" ${al.alert_overheat ? "checked" : ""} /> Surchauffe ≥ <input id="inp-al-temp" type="number" min="45" max="110" value="${_escapeHtml(al.overheat_temp_c ?? 75)}" style="width:54px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:2px 6px;" /> °C</label>
+            </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;align-items:center;">
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;"><input id="chk-al-wd" type="checkbox" ${al.wan_watchdog_enabled ? "checked" : ""} /> Watchdog auto-reboot WAN après <input id="inp-al-wd-min" type="number" min="2" max="60" value="${_escapeHtml(al.wan_watchdog_minutes ?? 5)}" style="width:54px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:2px 6px;" /> min hors ligne (max 1/6h)</label>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+              <button class="primary" id="btn-save-alerts" ${this._busy ? "disabled" : ""}>✓ Enregistrer alertes &amp; watchdog</button>
+              <button id="btn-export-net-cfg" ${this._busy ? "disabled" : ""}>📦 Exporter config réseau (JSON)</button>
+              <button id="btn-reset-outages" ${this._busy ? "disabled" : ""}>🧹 RAZ coupures</button>
+              <button id="btn-forget-hosts" ${this._busy ? "disabled" : ""}>🔄 Oublier hôtes connus</button>
+            </div>
+          </div>`;
+        })()}
 
         <div class="card" style="margin-bottom:16px;">
           <strong>🧰 Boîte à outils Diagnostic Réseau</strong>
@@ -3581,6 +3703,134 @@ class DomoLinkBoxPanel extends HTMLElement {
           b.dataset.blocked === "1" ? "Profil bloqué" : "Profil rétabli"
         );
     });
+
+    sr.querySelectorAll(".btn-fp-pause").forEach((b) => {
+      b.onclick = () =>
+        this._callAdminWs(
+          {
+            type: "domolink_box/pause_family_profile",
+            entry_id: box.entry_id,
+            profile_id: b.dataset.fpid,
+            minutes: Number(b.dataset.min || 60),
+          },
+          `Pause temporaire (${b.dataset.min} min) activée`
+        );
+    });
+
+    sr.querySelectorAll(".btn-poe-cycle").forEach((b) => {
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        this._callAdminWs(
+          {
+            type: "domolink_box/poe_cycle",
+            entry_id: box.entry_id,
+            device_mac: "",
+            port_idx: Number(b.dataset.portIdx || 0),
+          },
+          `Redémarrage PoE du port ${b.dataset.portIdx} envoyé`
+        );
+      };
+    });
+
+    sr.querySelectorAll(".btn-locate-rep").forEach((b) => {
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        this._callAdminWs(
+          {
+            type: "domolink_box/locate_device",
+            entry_id: box.entry_id,
+            device_mac: b.dataset.mac || "",
+            enabled: true,
+          },
+          "Mode Locate (clignotement LED) activé"
+        );
+      };
+    });
+
+    const btnSaveGuestPw = sr.getElementById("btn-save-guest-pw");
+    if (btnSaveGuestPw) {
+      btnSaveGuestPw.onclick = () => {
+        const pwEl = sr.getElementById("inp-guest-pw");
+        const durEl = sr.getElementById("sel-guest-dur");
+        const pw = pwEl ? pwEl.value.trim() : "";
+        if (pw.length < 8) {
+          this._notify("La clé Wi-Fi invité doit contenir au moins 8 caractères");
+          return;
+        }
+        this._callAdminWs(
+          {
+            type: "domolink_box/set_guest_wifi_password",
+            entry_id: box.entry_id,
+            password: pw,
+            duration_hours: Number(durEl ? durEl.value : 0),
+          },
+          "Clé Wi-Fi invité mise à jour"
+        );
+      };
+    }
+
+    const btnSaveAlerts = sr.getElementById("btn-save-alerts");
+    if (btnSaveAlerts) {
+      btnSaveAlerts.onclick = () => {
+        this._callAdminWs(
+          {
+            type: "domolink_box/save_alert_settings",
+            entry_id: box.entry_id,
+            settings: {
+              notify_service: (sr.getElementById("inp-alert-svc")?.value || "").trim(),
+              alert_new_device: Boolean(sr.getElementById("chk-al-newdev")?.checked),
+              alert_wan_outage: Boolean(sr.getElementById("chk-al-wan")?.checked),
+              alert_missed_call: Boolean(sr.getElementById("chk-al-call")?.checked),
+              alert_overheat: Boolean(sr.getElementById("chk-al-heat")?.checked),
+              overheat_temp_c: Number(sr.getElementById("inp-al-temp")?.value || 75),
+              wan_watchdog_enabled: Boolean(sr.getElementById("chk-al-wd")?.checked),
+              wan_watchdog_minutes: Number(sr.getElementById("inp-al-wd-min")?.value || 5),
+            },
+          },
+          "Alertes & Watchdog enregistrés"
+        );
+      };
+    }
+
+    const btnExportNet = sr.getElementById("btn-export-net-cfg");
+    if (btnExportNet) {
+      btnExportNet.onclick = async () => {
+        try {
+          const res = await this._hass.callWS({
+            type: "domolink_box/export_network_config",
+            entry_id: box.entry_id,
+          });
+          const blob = new Blob([JSON.stringify(res.export || res, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `domolink-box-config-${(box.device?.operator || "box")}.json`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          this._notify("Configuration réseau exportée en JSON");
+        } catch (err) {
+          this._notify(`Erreur export : ${(err && err.message) || "échec"}`);
+        }
+      };
+    }
+
+    const btnResetOutages = sr.getElementById("btn-reset-outages");
+    if (btnResetOutages) {
+      btnResetOutages.onclick = () =>
+        this._callAdminWs(
+          { type: "domolink_box/reset_outages", entry_id: box.entry_id },
+          "Compteur de coupures réinitialisé"
+        );
+    }
+
+    const btnForgetHosts = sr.getElementById("btn-forget-hosts");
+    if (btnForgetHosts) {
+      btnForgetHosts.onclick = () =>
+        this._callAdminWs(
+          { type: "domolink_box/forget_known_hosts", entry_id: box.entry_id },
+          "Liste des hôtes connus réinitialisée"
+        );
+    }
 
     sr.querySelectorAll(".btn-fp-del").forEach((b) => {
       b.onclick = () =>

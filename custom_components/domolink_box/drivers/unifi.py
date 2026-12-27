@@ -409,6 +409,10 @@ class UniFiDriver(BaseBoxDriver):
                 if isinstance(rt, dict) and rt.get("channel"):
                     ap_ch = safe_int(rt.get("channel"), 0) or None
                     break
+            ap_stats = ap.get("system-stats") if isinstance(ap.get("system-stats"), dict) else {}
+            ap_cpu = safe_float(ap_stats.get("cpu"), -1.0)
+            ap_mem = safe_float(ap_stats.get("mem"), -1.0)
+            ap_retries = safe_float(ap.get("tx_retries_pct"), -1.0)
             rep_obj = WifiRepeater(
                 id=ap_id,
                 name=str(ap.get("name") or ap.get("model") or f"UniFi AP {ap_mac[-5:]}"),
@@ -425,6 +429,10 @@ class UniFiDriver(BaseBoxDriver):
                 uptime_seconds=safe_int(ap.get("uptime"), 0) or None,
                 can_reboot=True,
                 wifi_channel=ap_ch,
+                cpu_pct=round(ap_cpu, 1) if ap_cpu >= 0 else None,
+                mem_pct=round(ap_mem, 1) if ap_mem >= 0 else None,
+                tx_retries_pct=round(ap_retries, 1) if ap_retries >= 0 else None,
+                can_locate=True,
             )
             repeaters.append(rep_obj)
             rep_by_mac[ap_mac] = rep_obj
@@ -476,6 +484,7 @@ class UniFiDriver(BaseBoxDriver):
                     blocked=bool(sta.get("blocked", False)),
                     rx_rate_kbps=rx_kbps,
                     tx_rate_kbps=tx_kbps,
+                    vlan=str(sta.get("network") or sta.get("vlan") or "").strip() or None,
                 )
             )
 
@@ -545,6 +554,9 @@ class UniFiDriver(BaseBoxDriver):
             p_idx = safe_int(pt.get("port_idx"), 0)
             p_name = str(pt.get("name") or f"Port {p_idx}")
             speed = safe_int(pt.get("speed"), 0)
+            poe_capable = bool(pt.get("port_poe", False))
+            poe_on = bool(pt.get("poe_enable", False)) if poe_capable else None
+            poe_w = safe_float(pt.get("poe_power"), -1.0)
             physical_ports.append(
                 PhysicalPort(
                     id=f"port_{p_idx}",
@@ -553,6 +565,10 @@ class UniFiDriver(BaseBoxDriver):
                     speed_mbps=speed if speed > 0 else None,
                     port_type="sfp+" if "sfp" in str(pt.get("media") or "").lower() else "rj45",
                     duplex="full" if pt.get("full_duplex") else None,
+                    poe_enabled=poe_on,
+                    poe_power_w=round(poe_w, 1) if poe_capable and poe_w >= 0 else None,
+                    port_idx=p_idx if p_idx > 0 else None,
+                    can_poe_cycle=poe_capable and p_idx > 0,
                 )
             )
 
@@ -572,6 +588,8 @@ class UniFiDriver(BaseBoxDriver):
             supports_dhcp_static=True,
             supports_line_diagnostics=False,
             supports_exposure_audit=True,
+            supports_poe_cycle=any(p.can_poe_cycle for p in physical_ports),
+            supports_locate=True,
         )
 
         return BoxSnapshot(
@@ -637,4 +655,29 @@ class UniFiDriver(BaseBoxDriver):
             "PUT",
             f"rest/portforward/{rule_id}",
             json_body={"enabled": bool(enabled)},
+        )
+
+    async def async_power_cycle_poe(self, device_mac: str, port_idx: int) -> None:
+        """Power-cycle a PoE port on the UniFi gateway or switch."""
+        target_mac = (device_mac or self._gateway_mac or "").strip().lower()
+        if not target_mac or port_idx <= 0:
+            raise BoxDriverError("Missing UniFi device MAC or port_idx for PoE cycle")
+        await self._api_request(
+            "POST",
+            "cmd/devmgr",
+            json_body={"cmd": "power-cycle", "mac": target_mac, "port_idx": int(port_idx)},
+        )
+
+    async def async_locate_device(self, device_mac: str, enabled: bool = True) -> None:
+        """Toggle LED locate flashing mode on a UniFi gateway, switch, or AP."""
+        target_mac = (device_mac or self._gateway_mac or "").strip().lower()
+        if not target_mac:
+            raise BoxDriverError("Missing UniFi device MAC for locate")
+        await self._api_request(
+            "POST",
+            "cmd/devmgr",
+            json_body={
+                "cmd": "set-locate" if enabled else "unset-locate",
+                "mac": target_mac,
+            },
         )

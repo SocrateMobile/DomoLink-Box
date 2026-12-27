@@ -265,6 +265,14 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if mode == "button":
                 self._sfr_button_token = None
                 return await self.async_step_sfr_button_link()
+            if mode == "readonly":
+                self._draft[CONF_USERNAME] = "__readonly__"
+                self._draft[CONF_PASSWORD] = ""
+                self._draft[CONF_APP_TOKEN] = ""
+                errors: dict[str, str] = {}
+                return await self._validate_and_create_entry(
+                    errors, step_id="sfr_auth_method"
+                )
             return await self.async_step_credentials()
 
         schema = vol.Schema(
@@ -279,6 +287,10 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             selector.SelectOptionDict(
                                 value="password",
                                 label="Identifiant & mot de passe administrateur",
+                            ),
+                            selector.SelectOptionDict(
+                                value="readonly",
+                                label="Lecture seule (sans mot de passe ni appairage)",
                             ),
                         ],
                         mode=selector.SelectSelectorMode.DROPDOWN,

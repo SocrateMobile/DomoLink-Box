@@ -50,6 +50,17 @@ class DomoLinkBoxLocalStore:
             "host_presence": {},
             "family_profiles": {},
             "shield_snapshot": {"locked": False, "rule_ids": [], "reason": "", "until": None},
+            "host_last_ip": {},
+            "alert_settings": {
+                "notify_service": "",
+                "alert_new_device": False,
+                "alert_wan_outage": False,
+                "alert_overheat": False,
+                "overheat_temp_c": 75.0,
+                "alert_missed_call": False,
+                "wan_watchdog_enabled": False,
+                "wan_watchdog_minutes": 5,
+            },
         }
         try:
             from homeassistant.helpers.storage import Store
@@ -116,6 +127,14 @@ class DomoLinkBoxLocalStore:
                     "reason": str(shield_snap.get("reason") or ""),
                     "until": shield_snap.get("until"),
                 }
+            last_ips = loaded.get("host_last_ip")
+            if isinstance(last_ips, dict):
+                self.data["host_last_ip"] = {
+                    str(k).upper(): str(v) for k, v in last_ips.items() if v
+                }
+            alerts = loaded.get("alert_settings")
+            if isinstance(alerts, dict):
+                self.data["alert_settings"].update(alerts)
 
     async def async_save(self) -> None:
         """Persist store data."""
@@ -371,10 +390,137 @@ class DomoLinkBoxLocalStore:
             "schedule_enabled": bool(profile.get("schedule_enabled", False)),
             "off_time": str(profile.get("off_time") or "22:00"),
             "on_time": str(profile.get("on_time") or "07:00"),
+            "weekend_off_time": str(profile.get("weekend_off_time") or ""),
+            "weekend_on_time": str(profile.get("weekend_on_time") or ""),
+            "pause_until_iso": profile.get("pause_until_iso"),
         }
         profiles[profile_id] = normalized
         await self.async_save()
         return dict(normalized)
+
+    async def async_set_family_profile_pause(
+        self, profile_id: str, pause_until_iso: str | None, blocked: bool
+    ) -> dict[str, Any] | None:
+        """Set or clear a temporary pause window on a family profile."""
+        await self.async_load()
+        prof = self.data.get("family_profiles", {}).get(str(profile_id).strip())
+        if not isinstance(prof, dict):
+            return None
+        prof["pause_until_iso"] = pause_until_iso
+        prof["blocked"] = bool(blocked)
+        await self.async_save()
+        return dict(prof)
+
+    async def async_reset_outages(self) -> None:
+        """Clear recorded WAN outage events and uptime buckets."""
+        await self.async_load()
+        self.data["wan_events"] = []
+        self.data["wan_buckets"] = []
+        await self.async_save()
+
+    async def async_forget_known_hosts(self) -> None:
+        """Reset known/unacknowledged MAC lists so the next poll re-seeds cleanly."""
+        await self.async_load()
+        self.data["seeded"] = False
+        self.data["known_macs"] = []
+        self.data["unacknowledged_macs"] = []
+        self.data["host_last_ip"] = {}
+        await self.async_save()
+
+    def get_outage_stats(self) -> dict[str, Any]:
+        """Compute outage counts today/total and last outage metadata."""
+        events = self.data.get("wan_events") or []
+        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        outages_total = 0
+        outages_today = 0
+        last_outage_ts: str | None = None
+        last_outage_duration_s: int | None = None
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            et = ev.get("event_type")
+            ts = str(ev.get("ts_iso") or "")
+            if et == "outage_start":
+                outages_total += 1
+                if ts.startswith(today_str):
+                    outages_today += 1
+                last_outage_ts = ts or last_outage_ts
+            elif et == "outage_end" and ev.get("duration_s") is not None:
+                last_outage_duration_s = int(ev["duration_s"])
+        return {
+            "outages_today": outages_today,
+            "outages_total": outages_total,
+            "last_outage_ts": last_outage_ts,
+            "last_outage_duration_s": last_outage_duration_s,
+        }
+
+    def get_alert_settings(self) -> dict[str, Any]:
+        """Return persisted alert & WAN watchdog settings."""
+        base = {
+            "notify_service": "",
+            "alert_new_device": False,
+            "alert_wan_outage": False,
+            "alert_overheat": False,
+            "overheat_temp_c": 75.0,
+            "alert_missed_call": False,
+            "wan_watchdog_enabled": False,
+            "wan_watchdog_minutes": 5,
+        }
+        cur = self.data.get("alert_settings")
+        if isinstance(cur, dict):
+            base.update(cur)
+        return base
+
+    async def async_save_alert_settings(self, settings: dict[str, Any]) -> dict[str, Any]:
+        """Persist alert notification and WAN watchdog settings."""
+        await self.async_load()
+        cur = self.get_alert_settings()
+        for key in (
+            "notify_service",
+            "alert_new_device",
+            "alert_wan_outage",
+            "alert_overheat",
+            "alert_missed_call",
+            "wan_watchdog_enabled",
+        ):
+            if key in settings:
+                cur[key] = str(settings[key]).strip() if key == "notify_service" else bool(settings[key])
+        if "overheat_temp_c" in settings:
+            try:
+                cur["overheat_temp_c"] = max(45.0, min(110.0, float(settings["overheat_temp_c"])))
+            except (TypeError, ValueError):
+                pass
+        if "wan_watchdog_minutes" in settings:
+            try:
+                cur["wan_watchdog_minutes"] = max(2, min(60, int(settings["wan_watchdog_minutes"])))
+            except (TypeError, ValueError):
+                pass
+        self.data["alert_settings"] = cur
+        await self.async_save()
+        return dict(cur)
+
+    async def async_track_host_ips(self, host_ips: dict[str, str]) -> dict[str, str]:
+        """Track last known IPv4 per MAC and return {mac: previous_ip} for changed IPs."""
+        await self.async_load()
+        stored: dict[str, str] = self.data.setdefault("host_last_ip", {})
+        changed: dict[str, str] = {}
+        dirty = False
+        for mac, ip in host_ips.items():
+            if not mac or not ip:
+                continue
+            mac_u = mac.strip().upper()
+            ip_s = ip.strip()
+            prev = stored.get(mac_u)
+            if prev and prev != ip_s:
+                changed[mac_u] = prev
+                stored[mac_u] = ip_s
+                dirty = True
+            elif not prev:
+                stored[mac_u] = ip_s
+                dirty = True
+        if dirty:
+            await self.async_save()
+        return changed
 
     async def async_delete_family_profile(self, profile_id: str) -> bool:
         """Delete a family profile by ID."""

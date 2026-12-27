@@ -101,6 +101,10 @@ class BoxCapabilities:
     supports_band_info: bool = False
     supports_nat_toggle: bool = False
     supports_exposure_audit: bool = False
+    supports_poe_cycle: bool = False
+    supports_locate: bool = False
+    supports_guest_password_write: bool = False
+    supports_wifi_channel_advice: bool = False
 
 
 @dataclass(slots=True)
@@ -140,6 +144,9 @@ class WanStatus:
     bytes_up_total: int | None = None
     dns_ok: bool | None = None
     ping_ms: float | None = None
+    is_cgnat: bool | None = None
+    ipv4_type: str | None = None  # "full_stack" | "cgnat" | "private"
+    ipv6_prefix: str | None = None
 
 
 @dataclass(slots=True)
@@ -162,7 +169,9 @@ class WifiStatus:
     guest_enabled: bool = False
     guest_ssid: str | None = None
     guest_key: str | None = None
+    primary_key: str | None = None
     radios: list[WifiRadioInfo] = field(default_factory=list)
+    channel_advice: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -191,6 +200,9 @@ class LanHost:
     tx_bytes_24h: int | None = None
     last_seen_iso: str | None = None
     presence_24h: list[int] = field(default_factory=list)
+    vlan: str | None = None
+    ip_changed: bool = False
+    previous_ipv4: str | None = None
 
 
 @dataclass(slots=True)
@@ -203,6 +215,8 @@ class CallEntry:
     contact_name: str | None = None
     duration_seconds: int = 0
     is_new: bool = True
+    is_spam: bool = False
+    spam_reason: str | None = None
 
 
 @dataclass(slots=True)
@@ -225,6 +239,10 @@ class WifiRepeater:
     can_reboot: bool = False
     wifi_channel: int | None = None
     wifi_width_mhz: int | None = None
+    cpu_pct: float | None = None
+    mem_pct: float | None = None
+    tx_retries_pct: float | None = None
+    can_locate: bool = False
 
 
 @dataclass(slots=True)
@@ -434,6 +452,10 @@ class PhysicalPort:
     duplex: str | None = None
     rx_bytes: int | None = None
     tx_bytes: int | None = None
+    poe_enabled: bool | None = None
+    poe_power_w: float | None = None
+    port_idx: int | None = None
+    can_poe_cycle: bool = False
 
 
 @dataclass(slots=True)
@@ -505,6 +527,9 @@ class BoxSnapshot:
     physical_ports: list[PhysicalPort] = field(default_factory=list)
     wan_uptime: WanUptimeSummary | None = None
     exposure: BoxExposure | None = None
+    freebox_extras: dict[str, Any] = field(default_factory=dict)
+    outage_stats: dict[str, Any] = field(default_factory=dict)
+    alert_settings: dict[str, Any] = field(default_factory=dict)
     last_update_utc: str = field(default_factory=utc_now_iso)
 
     @property
