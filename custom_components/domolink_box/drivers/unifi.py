@@ -432,11 +432,13 @@ class UniFiDriver(BaseBoxDriver):
 
         # Active clients across all VLANs (stat/sta)
         hosts: list[LanHost] = []
+        active_macs: set[str] = set()
         active_per_rep: dict[str, int] = {r.id: 0 for r in repeaters}
         for sta in clients_list:
             c_mac = str(sta.get("mac") or "").upper()
             if not c_mac:
                 continue
+            active_macs.add(c_mac)
             is_wired = bool(sta.get("is_wired", False))
             conn_type = "ethernet" if is_wired else "wifi"
             ap_mac = str(sta.get("ap_mac") or "").upper()
@@ -480,6 +482,31 @@ class UniFiDriver(BaseBoxDriver):
         for r in repeaters:
             if active_per_rep.get(r.id, 0) > 0:
                 r.connected_clients = active_per_rep[r.id]
+
+        # Known offline clients from rest/user (fixed IPs, named or recently seen clients)
+        for u in users_list:
+            u_mac = str(u.get("mac") or "").upper()
+            if not u_mac or u_mac in active_macs:
+                continue
+            u_name = str(u.get("name") or u.get("hostname") or "").strip()
+            u_ip = str(u.get("fixed_ip") or u.get("last_ip") or "").strip() or None
+            if not u_name and not u_ip and not u.get("blocked"):
+                continue
+            is_wired_u = bool(u.get("is_wired", False))
+            hosts.append(
+                LanHost(
+                    mac=u_mac,
+                    hostname=u_name or str(u.get("oui") or u_mac),
+                    ipv4=u_ip,
+                    active=False,
+                    connection_type="ethernet" if is_wired_u else "wifi",
+                    vendor=str(u.get("oui") or "") or None,
+                    port_type="rj45" if is_wired_u else "wifi",
+                    parent_node_id="gateway",
+                    parent_node_name=gw_model,
+                    blocked=bool(u.get("blocked", False)),
+                )
+            )
 
         # NAT / Port forwarding rules
         nat_rules: list[PortForwardRule] = []
