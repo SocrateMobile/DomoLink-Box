@@ -157,6 +157,7 @@ def create_box_driver(
             use_https=use_https,
             username=str(config.get(CONF_USERNAME) or "admin"),
             password=str(config.get(CONF_PASSWORD) or ""),
+            auth_token=str(config.get(CONF_APP_TOKEN) or ""),
         )
 
     if operator == OP_UNIFI:

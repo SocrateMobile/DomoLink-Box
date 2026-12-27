@@ -28,6 +28,17 @@
         "title": "Appairage Freebox ({host})",
         "description": "Un message d'autorisation vient d'apparaître sur l'afficheur de votre Freebox. Appuyez sur la flèche **OUI** de la Freebox puis cliquez sur **Valider**."
       },
+      "sfr_auth_method": {
+        "title": "Méthode d'appairage SFR Box ({host})",
+        "description": "Choisissez comment connecter Home Assistant à votre SFR Box : par simple appui sur le bouton physique WPS / Service (sans mot de passe) ou avec vos identifiants administrateur.",
+        "data": {
+          "auth_method": "Méthode d'authentification"
+        }
+      },
+      "sfr_button_link": {
+        "title": "Appairage bouton physique SFR Box ({host})",
+        "description": "Maintenez le bouton **WPS / Wi-Fi (service)** de votre SFR Box appuyé pendant **3 à 5 secondes** jusqu'à ce que le voyant clignote, puis cliquez sur **Valider**."
+      },
       "credentials": {
         "title": "Authentification {operator}",
         "description": "Saisissez les identifiants d'administration locaux de votre box / routeur ({host}).",
@@ -43,7 +54,9 @@
       "ssl_error": "Erreur de certificat SSL/TLS lors de la connexion à la box. Vérifiez l'option HTTPS, le port (80 ou 443) ou l'adresse IP saisie.",
       "invalid_auth": "Authentification refusée : vérifiez le mot de passe administrateur.",
       "pairing_pending": "En attente de validation sur l'écran de la Freebox : appuyez sur OUI puis réessayez.",
-      "pairing_denied": "L'autorisation sur la Freebox a expiré ou a été refusée."
+      "pairing_denied": "L'autorisation sur la Freebox a expiré ou a été refusée.",
+      "sfr_button_pending": "Appui sur le bouton physique non détecté : maintenez le bouton WPS / Wi-Fi de la SFR Box 3 à 5 secondes jusqu'au clignotement, puis cliquez à nouveau sur Valider.",
+      "sfr_button_denied": "L'appairage par bouton physique a expiré ou a été refusé par la SFR Box. Réessayez ou utilisez le mot de passe administrateur."
     },
     "abort": {
       "already_configured": "Cette box est déjà configurée dans DomoLink Box."

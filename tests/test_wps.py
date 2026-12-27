@@ -1,4 +1,4 @@
-"""Tests for WPS Push-Button pairing across drivers and button platform."""
+"""Tests for WPS Push-Button pairing across drivers, button platform, and SFR button auth."""
 from __future__ import annotations
 
 import asyncio
@@ -7,12 +7,23 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from custom_components.domolink_box.button import BUTTON_DESCRIPTIONS
+from custom_components.domolink_box.config_flow import DomoLinkBoxConfigFlow
+from custom_components.domolink_box.const import (
+    CONF_APP_TOKEN,
+    CONF_HOST,
+    CONF_OPERATOR,
+    CONF_PASSWORD,
+    CONF_PORT,
+    CONF_USE_HTTPS,
+    OP_SFR,
+)
+from custom_components.domolink_box.drivers import create_box_driver
 from custom_components.domolink_box.drivers.base import BoxDriverError, BoxUnsupportedActionError
 from custom_components.domolink_box.drivers.bbox import BboxDriver
 from custom_components.domolink_box.drivers.freebox import FreeboxDriver
 from custom_components.domolink_box.drivers.livebox import LiveboxDriver
 from custom_components.domolink_box.drivers.sfrbox import SfrBoxDriver
-from custom_components.domolink_box.models import BoxCapabilities, BoxSnapshot
+from custom_components.domolink_box.models import BoxCapabilities
 
 
 def test_freebox_start_wps_fetches_bssid_and_posts() -> None:
@@ -104,5 +115,88 @@ def test_button_description_start_wps() -> None:
         coord.driver.async_start_wps = AsyncMock()
         await desc.press_fn(coord)
         coord.driver.async_start_wps.assert_awaited_once()
+
+    asyncio.run(_run())
+
+
+def test_sfrbox_button_pairing_and_token_auth() -> None:
+    """Verify SFR Box passwordless WPS/service button pairing + token authentication."""
+
+    class _FakeResp:
+        def __init__(self, text: str) -> None:
+            self.status = 200
+            self.headers = {}
+            self.cookies = {}
+            self._text = text
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def text(self) -> str:
+            return self._text
+
+    state = {"pressed": False}
+
+    class _FakeSession:
+        def request(self, method: str, url: str, params=None, **kwargs):
+            api_method = (params or {}).get("method", "")
+            if api_method == "auth.getToken":
+                return _FakeResp('<rsp stat="ok"><auth token="tok_init" method="button"/></rsp>')
+            if api_method == "auth.checkToken":
+                if not state["pressed"]:
+                    return _FakeResp('<rsp stat="fail"><err code="115" msg="Button not pressed"/></rsp>')
+                return _FakeResp('<rsp stat="ok"><auth token="tok_valid" method="button"/></rsp>')
+            return _FakeResp('<rsp stat="ok"/>')
+
+    async def _run() -> None:
+        sess = _FakeSession()
+        tok, method = await SfrBoxDriver.async_request_button_token(sess, "192.168.1.1")  # type: ignore[arg-type]
+        assert tok == "tok_init"
+        assert method == "button"
+
+        status, validated = await SfrBoxDriver.async_check_button_token(
+            sess, "192.168.1.1", token=tok  # type: ignore[arg-type]
+        )
+        assert status == "pending"
+        assert validated is None
+
+        state["pressed"] = True
+        status, validated = await SfrBoxDriver.async_check_button_token(
+            sess, "192.168.1.1", token=tok  # type: ignore[arg-type]
+        )
+        assert status == "granted"
+        assert validated == "tok_valid"
+
+        # Driver created with CONF_APP_TOKEN and empty password authenticates cleanly
+        drv = create_box_driver(
+            sess,  # type: ignore[arg-type]
+            {
+                CONF_OPERATOR: OP_SFR,
+                CONF_HOST: "192.168.1.1",
+                CONF_PORT: 80,
+                CONF_USE_HTTPS: False,
+                CONF_APP_TOKEN: "tok_valid",
+                CONF_PASSWORD: "",
+            },
+        )
+        assert isinstance(drv, SfrBoxDriver)
+        await drv.async_authenticate()
+        assert drv.token == "tok_valid"
+
+        # ConfigFlow routes OP_SFR -> sfr_auth_method -> sfr_button_link
+        flow = DomoLinkBoxConfigFlow()
+        flow.hass = MagicMock()
+        flow._draft = {
+            CONF_OPERATOR: OP_SFR,
+            CONF_HOST: "192.168.1.1",
+            CONF_PORT: 80,
+            CONF_USE_HTTPS: False,
+        }
+        res_method = await flow._route_auth_step()
+        assert res_method["type"] == "form"
+        assert res_method["step_id"] == "sfr_auth_method"
 
     asyncio.run(_run())

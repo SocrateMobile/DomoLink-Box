@@ -28,6 +28,17 @@
         "title": "Freebox Pairing ({host})",
         "description": "An authorization prompt is now displayed on your Freebox screen. Press **YES** on the Freebox and click **Submit**."
       },
+      "sfr_auth_method": {
+        "title": "SFR Box Pairing Method ({host})",
+        "description": "Choose how to connect Home Assistant to your SFR Box: by pressing the physical WPS / Service button (passwordless) or with your admin credentials.",
+        "data": {
+          "auth_method": "Authentication method"
+        }
+      },
+      "sfr_button_link": {
+        "title": "SFR Box Physical Button Pairing ({host})",
+        "description": "Press and hold the physical **WPS / Wi-Fi (service)** button on your SFR Box for **3 to 5 seconds** until the LED flashes, then click **Submit**."
+      },
       "credentials": {
         "title": "{operator} Authentication",
         "description": "Enter the local admin password of your router ({host}).",
@@ -51,7 +62,9 @@
       "ssl_error": "SSL/TLS certificate error while connecting to the router. Check the HTTPS option, port (80 or 443), or IP address.",
       "invalid_auth": "Authentication failed: check your admin password.",
       "pairing_pending": "Waiting for validation on the Freebox display: press YES and try again.",
-      "pairing_denied": "Freebox authorization timed out or was denied."
+      "pairing_denied": "Freebox authorization timed out or was denied.",
+      "sfr_button_pending": "Physical button press not detected yet: hold the SFR Box WPS / Wi-Fi button for 3–5 seconds until it flashes, then click Submit again.",
+      "sfr_button_denied": "Physical button pairing timed out or was denied by the SFR Box. Try again or use admin password authentication."
     },
     "abort": {
       "already_configured": "This router is already configured in DomoLink Box.",

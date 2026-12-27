@@ -81,6 +81,7 @@ from .drivers import (
     BoxDriverError,
     BoxSslError,
     FreeboxDriver,
+    SfrBoxDriver,
     create_box_driver,
     is_dns_error,
     is_ssl_error,
@@ -110,6 +111,7 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._discovered: list[DiscoveredBox] = []
         self._draft: dict[str, Any] = {}
         self._freebox_track_id: int | None = None
+        self._sfr_button_token: str | None = None
         self._is_reauth: bool = False
 
     async def async_step_user(
@@ -247,9 +249,112 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
     async def _route_auth_step(self) -> ConfigFlowResult:
-        if self._draft.get(CONF_OPERATOR) == OP_FREEBOX:
+        op = self._draft.get(CONF_OPERATOR)
+        if op == OP_FREEBOX:
             return await self.async_step_freebox_link()
+        if op == OP_SFR:
+            return await self.async_step_sfr_auth_method()
         return await self.async_step_credentials()
+
+    async def async_step_sfr_auth_method(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Let the user pair an SFR Box via physical WPS/service button or admin password."""
+        if user_input is not None:
+            mode = str(user_input.get("auth_method") or "button")
+            if mode == "button":
+                self._sfr_button_token = None
+                return await self.async_step_sfr_button_link()
+            return await self.async_step_credentials()
+
+        schema = vol.Schema(
+            {
+                vol.Required("auth_method", default="button"): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            selector.SelectOptionDict(
+                                value="button",
+                                label="Bouton physique WPS / Service de la box (sans mot de passe)",
+                            ),
+                            selector.SelectOptionDict(
+                                value="password",
+                                label="Identifiant & mot de passe administrateur",
+                            ),
+                        ],
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                )
+            }
+        )
+        return self.async_show_form(
+            step_id="sfr_auth_method",
+            data_schema=schema,
+            description_placeholders={"host": str(self._draft.get(CONF_HOST, ""))},
+        )
+
+    async def async_step_sfr_button_link(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Handle SFR Box physical WPS/service button pairing (passwordless)."""
+        errors: dict[str, str] = {}
+        session = async_get_clientsession(self.hass, verify_ssl=False)
+        host = str(self._draft[CONF_HOST])
+        port = int(self._draft[CONF_PORT])
+        use_https = bool(self._draft[CONF_USE_HTTPS])
+
+        if self._sfr_button_token is None:
+            try:
+                token, _method = await SfrBoxDriver.async_request_button_token(
+                    session, host, port, use_https
+                )
+                self._sfr_button_token = token
+            except (BoxDriverError, aiohttp.ClientError, socket.gaierror, ssl.SSLError) as err:
+                _LOGGER.warning(
+                    "Échec de connexion à la box (%s:%s) : %s", host, port, err
+                )
+                errors["base"] = _error_key_for_exception(err)
+                return self.async_show_form(
+                    step_id="sfr_button_link",
+                    data_schema=vol.Schema({}),
+                    errors=errors,
+                    description_placeholders={"host": host},
+                )
+
+        if user_input is not None and self._sfr_button_token is not None:
+            try:
+                status, validated = await SfrBoxDriver.async_check_button_token(
+                    session, host, port, use_https, self._sfr_button_token
+                )
+            except (BoxDriverError, aiohttp.ClientError, socket.gaierror, ssl.SSLError) as err:
+                _LOGGER.warning(
+                    "Échec de connexion à la box (%s:%s) : %s", host, port, err
+                )
+                errors["base"] = _error_key_for_exception(err)
+                return self.async_show_form(
+                    step_id="sfr_button_link",
+                    data_schema=vol.Schema({}),
+                    errors=errors,
+                    description_placeholders={"host": host},
+                )
+
+            if status == "granted" and validated:
+                self._draft[CONF_APP_TOKEN] = validated
+                self._draft[CONF_PASSWORD] = ""
+                return await self._validate_and_create_entry(
+                    errors, step_id="sfr_button_link"
+                )
+            if status == "pending":
+                errors["base"] = "sfr_button_pending"
+            else:
+                self._sfr_button_token = None
+                errors["base"] = "sfr_button_denied"
+
+        return self.async_show_form(
+            step_id="sfr_button_link",
+            data_schema=vol.Schema({}),
+            errors=errors,
+            description_placeholders={"host": host},
+        )
 
     async def async_step_freebox_link(
         self, user_input: dict[str, Any] | None = None
@@ -371,9 +476,16 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         reauth_entry = self._get_reauth_entry()
         self._draft = dict(reauth_entry.data)
         self._freebox_track_id = None
+        self._sfr_button_token = None
         self._is_reauth = True
         if self._draft.get(CONF_OPERATOR) == OP_FREEBOX:
             return await self.async_step_freebox_link()
+        if (
+            self._draft.get(CONF_OPERATOR) == OP_SFR
+            and self._draft.get(CONF_APP_TOKEN)
+            and not self._draft.get(CONF_PASSWORD)
+        ):
+            return await self.async_step_sfr_button_link()
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
@@ -413,7 +525,11 @@ class DomoLinkBoxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         driver = create_box_driver(session, self._draft)
         host = str(self._draft.get(CONF_HOST) or "")
         port = int(self._draft.get(CONF_PORT) or 0)
-        placeholders = {"host": host} if step_id == "freebox_link" else None
+        placeholders = (
+            {"host": host}
+            if step_id in ("freebox_link", "sfr_button_link")
+            else None
+        )
         try:
             await driver.async_authenticate()
             self._draft[CONF_HOST] = driver.host

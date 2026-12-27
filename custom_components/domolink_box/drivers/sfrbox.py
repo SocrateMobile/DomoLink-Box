@@ -104,11 +104,12 @@ class SfrBoxDriver(BaseBoxDriver):
         use_https: bool = False,
         username: str = "admin",
         password: str = "",
+        auth_token: str = "",
     ) -> None:
         super().__init__(session, host=host, port=port, use_https=use_https)
         self.username = username or "admin"
         self.password = password
-        self.token: str | None = None
+        self.token: str | None = auth_token.strip() or None
         self._gwapi_token: str | None = None
         self._use_gwapi_only: bool = False
         self._cookies: dict[str, str] = {}
@@ -275,10 +276,85 @@ class SfrBoxDriver(BaseBoxDriver):
         chk_el = chk_root.find("auth")
         self.token = (chk_el.attrib.get("token") if chk_el is not None else None) or raw_token
 
+    @staticmethod
+    async def async_request_button_token(
+        session: aiohttp.ClientSession,
+        host: str,
+        port: int = 80,
+        use_https: bool = False,
+    ) -> tuple[str, str]:
+        """Request a temporary SFR Box token for physical WPS/service button pairing."""
+        tmp = SfrBoxDriver(session, host=host, port=port, use_https=use_https)
+        orig_https, orig_port = tmp.use_https, tmp.port
+        try:
+            tok_root = await tmp._xml_call("auth.getToken", require_auth=False)
+        except (BoxAuthError, BoxDnsError):
+            raise
+        except BoxDriverError as primary_err:
+            tok_root = None
+            last_err: BoxDriverError = primary_err
+            for alt_https, alt_port in tmp._alternate_endpoints():
+                tmp.use_https = alt_https
+                tmp.port = alt_port
+                try:
+                    tok_root = await tmp._xml_call("auth.getToken", require_auth=False)
+                    break
+                except (BoxAuthError, BoxDnsError):
+                    tmp.use_https = orig_https
+                    tmp.port = orig_port
+                    raise
+                except BoxDriverError as err:
+                    last_err = err
+            if tok_root is None:
+                raise last_err
+        auth_el = tok_root.find("auth")
+        if auth_el is None or not auth_el.attrib.get("token"):
+            raise BoxAuthError("SFR Box auth.getToken returned no token")
+        return str(auth_el.attrib["token"]), str(auth_el.attrib.get("method", "all"))
+
+    @staticmethod
+    async def async_check_button_token(
+        session: aiohttp.ClientSession,
+        host: str,
+        port: int = 80,
+        use_https: bool = False,
+        token: str = "",
+    ) -> tuple[str, str | None]:
+        """Check whether the user has pressed the physical WPS/service button on the SFR Box."""
+        tmp = SfrBoxDriver(session, host=host, port=port, use_https=use_https)
+        try:
+            chk_root = await tmp._xml_call(
+                "auth.checkToken",
+                params={"token": token},
+                require_auth=False,
+            )
+        except BoxAuthError as err:
+            msg = str(err)
+            if any(f"({c})" in msg for c in ("115", "201", "202", "204")):
+                return "pending", None
+            return "denied", None
+        chk_el = chk_root.find("auth")
+        validated = (chk_el.attrib.get("token") if chk_el is not None else None) or token
+        return "granted", str(validated)
+
     async def async_authenticate(self) -> None:
-        """Obtain and validate an SFR Box session token via HMAC-SHA256 with HTTP/HTTPS fallback."""
+        """Obtain and validate an SFR Box session token via HMAC-SHA256 or WPS button token."""
         if not self.password:
-            raise BoxAuthError("SFR Box admin password is required")
+            if not self.token:
+                raise BoxAuthError("SFR Box admin password or WPS button token is required")
+            # Validate stored button-paired token without regenerating a password hash
+            async with self._auth_lock:
+                chk_root = await self._xml_call(
+                    "auth.checkToken",
+                    params={"token": self.token},
+                    require_auth=False,
+                )
+                chk_el = chk_root.find("auth")
+                self.token = (
+                    (chk_el.attrib.get("token") if chk_el is not None else None)
+                    or self.token
+                )
+                return
 
         async with self._auth_lock:
             orig_https, orig_port = self.use_https, self.port
@@ -413,7 +489,7 @@ class SfrBoxDriver(BaseBoxDriver):
 
     async def async_fetch_snapshot(self) -> BoxSnapshot:
         """Fetch SFR Box state across XML methods and normalize into BoxSnapshot."""
-        need_auth = bool(self.password) and not self._use_gwapi_only
+        need_auth = bool(self.password or self.token) and not self._use_gwapi_only
         xml_tasks = [
             self._xml_call("system.getInfo", require_auth=False),
             self._xml_call("wan.getInfo", require_auth=False),
