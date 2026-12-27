@@ -49,6 +49,7 @@ class DomoLinkBoxLocalStore:
             "speedtest_history": [],
             "host_presence": {},
             "family_profiles": {},
+            "hw_schedules": {},
             "shield_snapshot": {"locked": False, "rule_ids": [], "reason": "", "until": None},
             "host_last_ip": {},
             "alert_settings": {
@@ -117,6 +118,13 @@ class DomoLinkBoxLocalStore:
                 self.data["family_profiles"] = {
                     str(k): dict(v)
                     for k, v in profiles.items()
+                    if isinstance(v, dict)
+                }
+            hw_scheds = loaded.get("hw_schedules")
+            if isinstance(hw_scheds, dict):
+                self.data["hw_schedules"] = {
+                    str(k): dict(v)
+                    for k, v in hw_scheds.items()
                     if isinstance(v, dict)
                 }
             shield_snap = loaded.get("shield_snapshot")
@@ -534,6 +542,49 @@ class DomoLinkBoxLocalStore:
     def get_family_profiles(self) -> list[dict[str, Any]]:
         """Return all persisted family profiles."""
         return [dict(p) for p in self.data.get("family_profiles", {}).values()]
+
+    def get_hw_schedules(self) -> list[dict[str, Any]]:
+        """Return all persisted Wi-Fi and physical port (RJ45/SFP) schedule rules."""
+        return [dict(s) for s in self.data.get("hw_schedules", {}).values()]
+
+    async def async_save_hw_schedule(self, rule: dict[str, Any]) -> dict[str, Any]:
+        """Create or update a Wi-Fi or physical port time schedule rule."""
+        await self.async_load()
+        schedules: dict[str, dict[str, Any]] = self.data.setdefault("hw_schedules", {})
+        sid = str(rule.get("id") or "").strip() or uuid.uuid4().hex[:8]
+        target_type = str(rule.get("target_type") or "wifi_primary").strip().lower()
+        if target_type not in ("wifi_primary", "wifi_guest", "wifi_all", "port"):
+            target_type = "wifi_primary"
+        raw_days = rule.get("days")
+        valid_days = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+        days = (
+            [str(d).strip().lower() for d in raw_days if str(d).strip().lower() in valid_days]
+            if isinstance(raw_days, list) and raw_days
+            else list(valid_days)
+        )
+        normalized = {
+            "id": sid,
+            "name": str(rule.get("name") or "Plage horaire").strip() or "Plage horaire",
+            "target_type": target_type,
+            "port_id": str(rule.get("port_id") or "").strip() if target_type == "port" else "",
+            "port_label": str(rule.get("port_label") or "").strip() if target_type == "port" else "",
+            "days": list(dict.fromkeys(days)) or list(valid_days),
+            "off_time": str(rule.get("off_time") or "23:00").strip(),
+            "on_time": str(rule.get("on_time") or "07:00").strip(),
+            "enabled": bool(rule.get("enabled", True)),
+        }
+        schedules[sid] = normalized
+        await self.async_save()
+        return dict(normalized)
+
+    async def async_delete_hw_schedule(self, schedule_id: str) -> bool:
+        """Delete a Wi-Fi or physical port schedule rule by ID."""
+        await self.async_load()
+        schedules: dict[str, dict[str, Any]] = self.data.setdefault("hw_schedules", {})
+        existed = schedules.pop(str(schedule_id).strip(), None) is not None
+        if existed:
+            await self.async_save()
+        return existed
 
     def get_shield_snapshot(self) -> dict[str, Any]:
         """Return persisted shield lockdown state and disabled NAT rule IDs."""

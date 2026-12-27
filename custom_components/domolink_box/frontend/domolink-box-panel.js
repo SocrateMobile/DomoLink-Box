@@ -701,6 +701,9 @@ function _renderPhysicalPortsStrip(ports) {
       const poeBtn = pt.can_poe_cycle && pt.port_idx
         ? `<button class="btn-poe-cycle" data-port-idx="${_escapeHtml(pt.port_idx)}" style="margin-top:4px;padding:2px 6px;font-size:10px;" title="Redémarrer l'alimentation PoE de ce port">↻ PoE</button>`
         : "";
+      const portToggleBtn = pt.can_toggle && pt.id
+        ? `<button class="btn-port-toggle" data-port-id="${_escapeHtml(pt.id)}" data-enable="${pt.admin_enabled === false ? "1" : "0"}" style="margin-top:4px;padding:2px 6px;font-size:10px;${pt.admin_enabled === false ? "border-color:#f87171;color:#f87171;" : ""}" title="${pt.admin_enabled === false ? "Réactiver ce port" : "Désactiver ce port"}">${pt.admin_enabled === false ? "⏻ Activer" : "⏻ Couper"}</button>`
+        : "";
       const tip = `${label} (${pType.toUpperCase()}) • ${speedText}${pt.device_name ? ` • ${pt.device_name}` : ""}`;
       return `
         <div class="port-chip ${isUp ? "up" : "down"}" title="${_escapeHtml(tip)}">
@@ -708,7 +711,7 @@ function _renderPhysicalPortsStrip(ports) {
           <div class="port-name">${_escapeHtml(label)}</div>
           <div class="port-speed" style="color:${led};">${_escapeHtml(speedText)}</div>
           ${poeBadge}
-          ${poeBtn}
+          <div style="display:flex;gap:4px;justify-content:center;flex-wrap:wrap;">${poeBtn}${portToggleBtn}</div>
         </div>
       `;
     })
@@ -2597,6 +2600,84 @@ class DomoLinkBoxPanel extends HTMLElement {
             }
           </div>
         </div>
+        ${(() => {
+          const hwScheds = Array.isArray(box.hw_schedules) ? box.hw_schedules : [];
+          const toggleablePorts = (Array.isArray(box.physical_ports) ? box.physical_ports : []).filter((p) => p.can_toggle);
+          const dayLabels = [
+            ["mon", "Lun"],
+            ["tue", "Mar"],
+            ["wed", "Mer"],
+            ["thu", "Jeu"],
+            ["fri", "Ven"],
+            ["sat", "Sam"],
+            ["sun", "Dim"],
+          ];
+          const targetLabel = (s) => {
+            if (s.target_type === "wifi_primary") return "📶 Wi-Fi Principal";
+            if (s.target_type === "wifi_guest") return "📶 Wi-Fi Invité";
+            if (s.target_type === "wifi_all") return "📶 Wi-Fi Principal + Invité";
+            return `🔌 Port ${s.port_label || s.port_id || ""}`;
+          };
+          return `<div class="card" style="margin-top:16px;">
+            <strong style="display:block;margin-bottom:4px;">🕒 Planification Horaire — Wi-Fi &amp; Ports RJ45 / SFP+ (${hwScheds.length})</strong>
+            <div class="sub" style="margin-bottom:12px;">
+              Coupez et réactivez automatiquement le Wi-Fi${toggleablePorts.length > 0 ? " ou individuellement chaque port RJ45 / SFP+" : ""} selon les jours et horaires choisis.${
+                toggleablePorts.length === 0
+                  ? " (Coupure individuelle des ports RJ45/SFP+ disponible sur routeurs managés UniFi ; pour les autres box, utilisez les Profils Famille pour couper les appareils filaires.)"
+                  : ""
+              }
+            </div>
+            ${
+              hwScheds.length > 0
+                ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:14px;">
+                    ${hwScheds
+                      .map((s) => {
+                        const dTxt = (Array.isArray(s.days) ? s.days : [])
+                          .map((d) => (dayLabels.find((x) => x[0] === d) || [d, d])[1])
+                          .join(", ");
+                        return `<div style="padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid ${s.enabled ? "rgba(56,189,248,0.4)" : "rgba(255,255,255,0.1)"};">
+                          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                            <strong>${_escapeHtml(s.name || "Plage")}</strong>
+                            <span class="status-pill ${s.enabled ? "ok" : ""}">${s.enabled ? "Actif" : "En pause"}</span>
+                          </div>
+                          <div class="sub" style="margin-top:4px;">${_escapeHtml(targetLabel(s))}</div>
+                          <div class="sub" style="margin-top:2px;">Coupure <strong>${_escapeHtml(s.off_time)}</strong> → Reprise <strong>${_escapeHtml(s.on_time)}</strong></div>
+                          <div class="sub" style="margin-top:2px;font-size:11px;">${_escapeHtml(dTxt || "Tous les jours")}</div>
+                          <div style="display:flex;gap:6px;margin-top:8px;">
+                            <button class="btn-hw-sched-toggle" data-sid="${_escapeHtml(s.id)}" data-enable="${s.enabled ? "0" : "1"}" ${this._busy ? "disabled" : ""}>${s.enabled ? "⏸ Pause" : "▶ Activer"}</button>
+                            <button class="btn-hw-sched-del" data-sid="${_escapeHtml(s.id)}" ${this._busy ? "disabled" : ""}>🗑</button>
+                          </div>
+                        </div>`;
+                      })
+                      .join("")}
+                  </div>`
+                : ""
+            }
+            <div style="padding-top:10px;border-top:1px solid rgba(255,255,255,0.08);">
+              <strong style="font-size:13px;">+ Ajouter une plage horaire</strong>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center;">
+                <input id="inp-hws-name" type="text" placeholder="Nom (ex: Nuit semaine)" style="flex:1 1 160px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 10px;font-size:12px;" />
+                <select id="sel-hws-target" style="font-size:12px;padding:6px 10px;border-radius:8px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);">
+                  <option value="wifi_primary">📶 Wi-Fi Principal</option>
+                  ${caps.supports_guest_wifi ? '<option value="wifi_guest">📶 Wi-Fi Invité</option><option value="wifi_all">📶 Wi-Fi Principal + Invité</option>' : ""}
+                  ${toggleablePorts.map((p) => `<option value="port:${_escapeHtml(p.id)}" data-label="${_escapeHtml(p.name)}">🔌 Port ${_escapeHtml(p.name)} (${_escapeHtml((p.port_type || "RJ45").toUpperCase())})</option>`).join("")}
+                </select>
+                <span class="sub">Coupure :</span>
+                <input id="inp-hws-off" type="time" value="23:00" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:5px 8px;" />
+                <span class="sub">→ Reprise :</span>
+                <input id="inp-hws-on" type="time" value="07:00" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:5px 8px;" />
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center;">
+                ${dayLabels
+                  .map(
+                    ([k, lbl]) => `<label style="display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:999px;background:rgba(255,255,255,0.06);font-size:11px;cursor:pointer;"><input type="checkbox" class="chk-hws-day" value="${k}" checked /> ${lbl}</label>`
+                  )
+                  .join("")}
+                <button class="primary" id="btn-save-hw-sched" style="margin-left:auto;" ${this._busy ? "disabled" : ""}>✓ Enregistrer la plage</button>
+              </div>
+            </div>
+          </div>`;
+        })()}
         ${
           chAdvice.length > 0
             ? `<div class="card" style="margin-top:16px;">
@@ -3771,6 +3852,83 @@ class DomoLinkBoxPanel extends HTMLElement {
           `Redémarrage PoE du port ${b.dataset.portIdx} envoyé`
         );
       };
+    });
+
+    sr.querySelectorAll(".btn-port-toggle").forEach((b) => {
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        const enable = b.dataset.enable === "1";
+        this._callAdminWs(
+          {
+            type: "domolink_box/set_port_enabled",
+            entry_id: box.entry_id,
+            port_id: b.dataset.portId,
+            enabled: enable,
+          },
+          enable ? `Port ${b.dataset.portId} activé` : `Port ${b.dataset.portId} désactivé`
+        );
+      };
+    });
+
+    const btnSaveHwSched = sr.getElementById("btn-save-hw-sched");
+    if (btnSaveHwSched) {
+      btnSaveHwSched.onclick = () => {
+        const name = (sr.getElementById("inp-hws-name")?.value || "").trim() || "Plage horaire";
+        const selEl = sr.getElementById("sel-hws-target");
+        const rawTarget = selEl ? selEl.value : "wifi_primary";
+        const isPort = rawTarget.startsWith("port:");
+        const portId = isPort ? rawTarget.slice(5) : "";
+        const portLabel = isPort && selEl && selEl.selectedOptions[0]
+          ? (selEl.selectedOptions[0].dataset.label || portId)
+          : "";
+        const days = Array.from(sr.querySelectorAll(".chk-hws-day:checked")).map((el) => el.value);
+        const offTime = sr.getElementById("inp-hws-off")?.value || "23:00";
+        const onTime = sr.getElementById("inp-hws-on")?.value || "07:00";
+        this._callAdminWs(
+          {
+            type: "domolink_box/save_hw_schedule",
+            entry_id: box.entry_id,
+            name,
+            target_type: isPort ? "port" : rawTarget,
+            port_id: portId,
+            port_label: portLabel,
+            days,
+            off_time: offTime,
+            on_time: onTime,
+            enabled: true,
+          },
+          `Plage horaire « ${name} » enregistrée`
+        );
+      };
+    }
+
+    sr.querySelectorAll(".btn-hw-sched-toggle").forEach((b) => {
+      b.onclick = () => {
+        const sid = b.dataset.sid;
+        const cur = (box.hw_schedules || []).find((s) => s.id === sid);
+        if (!cur) return;
+        this._callAdminWs(
+          {
+            type: "domolink_box/save_hw_schedule",
+            entry_id: box.entry_id,
+            ...cur,
+            enabled: b.dataset.enable === "1",
+          },
+          b.dataset.enable === "1" ? "Plage activée" : "Plage mise en pause"
+        );
+      };
+    });
+
+    sr.querySelectorAll(".btn-hw-sched-del").forEach((b) => {
+      b.onclick = () =>
+        this._callAdminWs(
+          {
+            type: "domolink_box/delete_hw_schedule",
+            entry_id: box.entry_id,
+            schedule_id: b.dataset.sid,
+          },
+          "Plage horaire supprimée"
+        );
     });
 
     sr.querySelectorAll(".btn-locate-rep").forEach((b) => {

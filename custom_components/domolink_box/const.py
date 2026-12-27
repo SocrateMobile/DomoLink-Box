@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "4.6.1"
+VERSION = "4.7.0"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -218,6 +218,9 @@ WS_SET_GUEST_WIFI_PASSWORD = f"{DOMAIN}/set_guest_wifi_password"
 WS_SAVE_ALERT_SETTINGS = f"{DOMAIN}/save_alert_settings"
 WS_RESET_OUTAGES = f"{DOMAIN}/reset_outages"
 WS_FORGET_KNOWN_HOSTS = f"{DOMAIN}/forget_known_hosts"
+WS_SET_PORT_ENABLED = f"{DOMAIN}/set_port_enabled"
+WS_SAVE_HW_SCHEDULE = f"{DOMAIN}/save_hw_schedule"
+WS_DELETE_HW_SCHEDULE = f"{DOMAIN}/delete_hw_schedule"
 
 EVENT_NEW_DEVICE = f"{DOMAIN}_new_device"
 EVENT_WAN_FAILOVER = f"{DOMAIN}_wan_failover"

@@ -161,3 +161,63 @@ def test_driver_actions_led_guest_pw_poe_locate_and_sfr_readonly() -> None:
         sfr._xml_call.assert_awaited_once_with("system.getInfo", require_auth=False)
 
     asyncio.run(_run())
+
+
+def test_weekday_hw_scheduler_and_unifi_port_control() -> None:
+    """Verify weekday-aware midnight-wrapping scheduler + UniFi RJ45/SFP+ port toggle."""
+    from datetime import datetime
+    from custom_components.domolink_box.wifi_scheduler import is_rule_in_quiet_window
+
+    rule = {
+        "enabled": True,
+        "days": ["mon", "tue"],
+        "off_time": "23:00",
+        "on_time": "07:00",
+    }
+    # Monday 23:30 -> quiet
+    assert is_rule_in_quiet_window(rule, datetime(2026, 12, 28, 23, 30)) is True
+    # Tuesday 02:00 (belongs to Monday night) -> quiet
+    assert is_rule_in_quiet_window(rule, datetime(2026, 12, 29, 2, 0)) is True
+    # Wednesday 02:00 (belongs to Tuesday night) -> quiet
+    assert is_rule_in_quiet_window(rule, datetime(2026, 12, 30, 2, 0)) is True
+    # Thursday 02:00 (belongs to Wednesday night, not in days) -> NOT quiet
+    assert is_rule_in_quiet_window(rule, datetime(2026, 12, 31, 2, 0)) is False
+
+    async def _run() -> None:
+        uni = UniFiDriver(MagicMock(), host="192.168.1.1", password="secret")
+        uni._gateway_id = "gw_abc123"
+        uni._gateway_port_overrides = [{"port_idx": 1, "op_mode": "switch"}]
+        uni._api_request = AsyncMock(return_value={})  # type: ignore[method-assign]
+
+        await uni.async_set_port_enabled("port_3", False)
+        uni._api_request.assert_awaited_with(
+            "PUT",
+            "rest/device/gw_abc123",
+            json_body={
+                "port_overrides": [
+                    {"port_idx": 1, "op_mode": "switch"},
+                    {"port_idx": 3, "op_mode": "off"},
+                ]
+            },
+        )
+
+        # Store save & delete hw_schedule
+        store = DomoLinkBoxLocalStore(MagicMock(), "entry_v47")
+        store._store = None
+        saved = await store.async_save_hw_schedule(
+            {
+                "name": "Port SFP+ Nuit",
+                "target_type": "port",
+                "port_id": "port_3",
+                "port_label": "SFP+ 1",
+                "days": ["mon", "tue", "wed", "thu", "fri"],
+                "off_time": "23:00",
+                "on_time": "07:00",
+            }
+        )
+        assert len(store.get_hw_schedules()) == 1
+        assert saved["target_type"] == "port"
+        assert await store.async_delete_hw_schedule(saved["id"]) is True
+        assert store.get_hw_schedules() == []
+
+    asyncio.run(_run())

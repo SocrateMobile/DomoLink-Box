@@ -49,6 +49,7 @@ from .const import (
     WS_ADD_NAT_RULE,
     WS_ADD_STATIC_LEASE,
     WS_DELETE_FAMILY_PROFILE,
+    WS_DELETE_HW_SCHEDULE,
     WS_DELETE_NAT_RULE,
     WS_DELETE_SMS,
     WS_DELETE_STATIC_LEASE,
@@ -70,6 +71,7 @@ from .const import (
     WS_RUN_SPEEDTEST,
     WS_SAVE_ALERT_SETTINGS,
     WS_SAVE_FAMILY_PROFILE,
+    WS_SAVE_HW_SCHEDULE,
     WS_SAVE_SCHEDULES,
     WS_SCAN_HOST_PORTS,
     WS_SEND_SMS,
@@ -80,6 +82,7 @@ from .const import (
     WS_SET_LED,
     WS_SET_MOBILE_DATA,
     WS_SET_NAT_RULE_ENABLED,
+    WS_SET_PORT_ENABLED,
     WS_SET_WIFI,
     WS_SHIELD_LOCKDOWN,
     WS_SHIELD_RELEASE,
@@ -1293,6 +1296,94 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
 
     @websocket_api.websocket_command(
         {
+            vol.Required("type"): WS_SET_PORT_ENABLED,
+            vol.Optional("entry_id"): str,
+            vol.Required("port_id"): str,
+            vol.Required("enabled"): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_port_enabled(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].async_set_port_enabled(str(msg["port_id"]), bool(msg["enabled"]))
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SAVE_HW_SCHEDULE,
+            vol.Optional("entry_id"): str,
+            vol.Optional("id"): str,
+            vol.Required("name"): str,
+            vol.Required("target_type"): str,
+            vol.Optional("port_id", default=""): str,
+            vol.Optional("port_label", default=""): str,
+            vol.Optional("days", default=[]): list,
+            vol.Required("off_time"): str,
+            vol.Required("on_time"): str,
+            vol.Optional("enabled", default=True): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_save_hw_schedule(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        saved = await coords[0][1].async_save_hw_schedule(
+            {
+                "id": msg.get("id") or "",
+                "name": msg["name"],
+                "target_type": msg["target_type"],
+                "port_id": msg.get("port_id") or "",
+                "port_label": msg.get("port_label") or "",
+                "days": msg.get("days") or [],
+                "off_time": msg["off_time"],
+                "on_time": msg["on_time"],
+                "enabled": bool(msg.get("enabled", True)),
+            }
+        )
+        connection.send_result(msg["id"], {"ok": True, "schedule": saved})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_DELETE_HW_SCHEDULE,
+            vol.Optional("entry_id"): str,
+            vol.Required("schedule_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_delete_hw_schedule(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        deleted = await coords[0][1].async_delete_hw_schedule(str(msg["schedule_id"]))
+        connection.send_result(msg["id"], {"ok": True, "deleted": deleted})
+
+    @websocket_api.websocket_command(
+        {
             vol.Required("type"): WS_DELETE_FAMILY_PROFILE,
             vol.Optional("entry_id"): str,
             vol.Required("profile_id"): str,
@@ -1678,6 +1769,94 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
         await coords[0][1].async_forget_known_hosts()
         connection.send_result(msg["id"], {"ok": True})
 
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SET_PORT_ENABLED,
+            vol.Optional("entry_id"): str,
+            vol.Required("port_id"): str,
+            vol.Required("enabled"): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_set_port_enabled(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        try:
+            await coords[0][1].async_set_port_enabled(str(msg["port_id"]), bool(msg["enabled"]))
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_SAVE_HW_SCHEDULE,
+            vol.Optional("entry_id"): str,
+            vol.Optional("id"): str,
+            vol.Required("name"): str,
+            vol.Required("target_type"): str,
+            vol.Optional("port_id", default=""): str,
+            vol.Optional("port_label", default=""): str,
+            vol.Optional("days", default=[]): list,
+            vol.Required("off_time"): str,
+            vol.Required("on_time"): str,
+            vol.Optional("enabled", default=True): bool,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_save_hw_schedule(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        saved = await coords[0][1].async_save_hw_schedule(
+            {
+                "id": msg.get("id") or "",
+                "name": msg["name"],
+                "target_type": msg["target_type"],
+                "port_id": msg.get("port_id") or "",
+                "port_label": msg.get("port_label") or "",
+                "days": msg.get("days") or [],
+                "off_time": msg["off_time"],
+                "on_time": msg["on_time"],
+                "enabled": bool(msg.get("enabled", True)),
+            }
+        )
+        connection.send_result(msg["id"], {"ok": True, "schedule": saved})
+
+    @websocket_api.websocket_command(
+        {
+            vol.Required("type"): WS_DELETE_HW_SCHEDULE,
+            vol.Optional("entry_id"): str,
+            vol.Required("schedule_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_delete_hw_schedule(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured ISP router found")
+            return
+        deleted = await coords[0][1].async_delete_hw_schedule(str(msg["schedule_id"]))
+        connection.send_result(msg["id"], {"ok": True, "deleted": deleted})
+
     websocket_api.async_register_command(hass, ws_get_snapshot)
     websocket_api.async_register_command(hass, ws_get_card_data)
     websocket_api.async_register_command(hass, ws_set_wifi)
@@ -1720,6 +1899,9 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_save_alert_settings)
     websocket_api.async_register_command(hass, ws_reset_outages)
     websocket_api.async_register_command(hass, ws_forget_known_hosts)
+    websocket_api.async_register_command(hass, ws_set_port_enabled)
+    websocket_api.async_register_command(hass, ws_save_hw_schedule)
+    websocket_api.async_register_command(hass, ws_delete_hw_schedule)
     domain_data["ws_registered"] = True
 
 

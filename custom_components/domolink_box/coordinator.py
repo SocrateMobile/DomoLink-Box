@@ -94,7 +94,7 @@ from .network_tools import (
     is_arcep_spam_number,
     is_ipv4_address,
 )
-from .wifi_scheduler import is_in_quiet_window
+from .wifi_scheduler import is_in_quiet_window, is_rule_in_quiet_window
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -127,6 +127,7 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         self._speedtest_servers_fetched_at: float = 0.0
         self._last_schedule_quiet: bool | None = None
         self._last_profile_quiet: dict[str, bool] = {}
+        self._last_hw_target_quiet: dict[str, bool] = {}
         self._store_hydrated: bool = False
         self._last_scheduled_speedtest_date: str | None = None
         self._last_scheduled_reboot_date: str | None = None
@@ -599,6 +600,41 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                     await self.driver.async_set_wifi(enabled=not in_quiet, guest=guest)
                 except Exception as err:
                     _LOGGER.debug("Wi-Fi scheduler transition failed: %s", err)
+
+        # Evaluate rich weekday-aware Wi-Fi & physical port (RJ45/SFP+) schedule rules
+        now_dt = datetime.now()
+        target_states: dict[str, bool] = {}
+        for rule in self.store.get_hw_schedules():
+            if not rule.get("enabled", True):
+                continue
+            in_q = is_rule_in_quiet_window(rule, now_dt)
+            tt = str(rule.get("target_type") or "")
+            if tt == "wifi_primary":
+                target_states["wifi_primary"] = target_states.get("wifi_primary", False) or in_q
+            elif tt == "wifi_guest":
+                target_states["wifi_guest"] = target_states.get("wifi_guest", False) or in_q
+            elif tt == "wifi_all":
+                target_states["wifi_primary"] = target_states.get("wifi_primary", False) or in_q
+                target_states["wifi_guest"] = target_states.get("wifi_guest", False) or in_q
+            elif tt == "port" and rule.get("port_id"):
+                pkey = f"port:{rule['port_id']}"
+                target_states[pkey] = target_states.get(pkey, False) or in_q
+
+        for tkey, in_quiet in target_states.items():
+            if tkey not in self._last_hw_target_quiet:
+                self._last_hw_target_quiet[tkey] = in_quiet
+                continue
+            if in_quiet != self._last_hw_target_quiet[tkey]:
+                self._last_hw_target_quiet[tkey] = in_quiet
+                try:
+                    if tkey == "wifi_primary":
+                        await self.driver.async_set_wifi(enabled=not in_quiet, guest=False)
+                    elif tkey == "wifi_guest":
+                        await self.driver.async_set_wifi(enabled=not in_quiet, guest=True)
+                    elif tkey.startswith("port:"):
+                        await self.driver.async_set_port_enabled(tkey[5:], enabled=not in_quiet)
+                except Exception as err:
+                    _LOGGER.debug("Hardware schedule transition failed for %s: %s", tkey, err)
 
         for prof in self.store.get_family_profiles():
             pid = str(prof.get("id") or "")
@@ -1095,6 +1131,7 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
 
         snap.outage_stats = self.store.get_outage_stats()
         snap.alert_settings = self.store.get_alert_settings()
+        snap.hw_schedules = self.store.get_hw_schedules()
 
         snap.audit_score, snap.audit_issues = compute_network_audit(snap)
         await self._evaluate_wifi_schedule(snap)
@@ -1357,6 +1394,27 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         """Clear known/unacknowledged hosts list and re-seed on next refresh."""
         await self.store.async_forget_known_hosts()
         await self.async_request_refresh()
+
+    async def async_set_port_enabled(self, port_id: str, enabled: bool) -> None:
+        """Enable or disable a physical RJ45/SFP+ port on the router."""
+        await self.driver.async_set_port_enabled(port_id, enabled)
+        await self.async_request_refresh()
+
+    async def async_save_hw_schedule(self, rule: dict[str, Any]) -> dict[str, Any]:
+        """Save or update a Wi-Fi or physical port schedule rule."""
+        saved = await self.store.async_save_hw_schedule(rule)
+        if self.data is not None:
+            self.data.hw_schedules = self.store.get_hw_schedules()
+            self.async_set_updated_data(self.data)
+        return saved
+
+    async def async_delete_hw_schedule(self, schedule_id: str) -> bool:
+        """Delete a Wi-Fi or physical port schedule rule."""
+        deleted = await self.store.async_delete_hw_schedule(schedule_id)
+        if self.data is not None:
+            self.data.hw_schedules = self.store.get_hw_schedules()
+            self.async_set_updated_data(self.data)
+        return deleted
 
     def build_network_export(self) -> dict[str, Any]:
         """Build a clean, secret-free JSON snapshot of the LAN configuration for backup."""

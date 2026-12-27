@@ -194,6 +194,12 @@ class BaseBoxDriver(ABC):
             f"Device locate mode is not supported on {self.operator}"
         )
 
+    async def async_set_port_enabled(self, port_id: str, enabled: bool) -> None:
+        """Enable or disable a physical Ethernet/SFP port administratively (when supported)."""
+        raise BoxUnsupportedActionError(
+            f"Physical port enable/disable is not supported on {self.operator}"
+        )
+
     async def async_send_player_command(
         self, player: TvPlayer, command: RemoteCommand
     ) -> None:

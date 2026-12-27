@@ -105,6 +105,7 @@ class BoxCapabilities:
     supports_locate: bool = False
     supports_guest_password_write: bool = False
     supports_wifi_channel_advice: bool = False
+    supports_port_control: bool = False
 
 
 @dataclass(slots=True)
@@ -456,6 +457,8 @@ class PhysicalPort:
     poe_power_w: float | None = None
     port_idx: int | None = None
     can_poe_cycle: bool = False
+    admin_enabled: bool | None = None
+    can_toggle: bool = False
 
 
 @dataclass(slots=True)
@@ -530,6 +533,7 @@ class BoxSnapshot:
     freebox_extras: dict[str, Any] = field(default_factory=dict)
     outage_stats: dict[str, Any] = field(default_factory=dict)
     alert_settings: dict[str, Any] = field(default_factory=dict)
+    hw_schedules: list[dict[str, Any]] = field(default_factory=list)
     last_update_utc: str = field(default_factory=utc_now_iso)
 
     @property

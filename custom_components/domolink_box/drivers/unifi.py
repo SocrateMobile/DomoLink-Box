@@ -81,6 +81,8 @@ class UniFiDriver(BaseBoxDriver):
         self._req_sem = asyncio.Semaphore(4)
         self._auth_lock = asyncio.Lock()
         self._gateway_mac: str | None = None
+        self._gateway_id: str | None = None
+        self._gateway_port_overrides: list[dict[str, Any]] = []
         self._wlan_ids_primary: list[str] = []
         self._wlan_ids_guest: list[str] = []
         self._rep_id_to_mac: dict[str, str] = {}
@@ -272,6 +274,10 @@ class UniFiDriver(BaseBoxDriver):
 
         gw_mac = str(gw_dev.get("mac") or "").upper() or None
         self._gateway_mac = gw_mac
+        self._gateway_id = str(gw_dev.get("_id") or "").strip() or None
+        self._gateway_port_overrides = [
+            dict(po) for po in (gw_dev.get("port_overrides") or []) if isinstance(po, dict)
+        ]
         gw_model = str(
             gw_dev.get("name")
             or gw_dev.get("model_in_lts")
@@ -557,6 +563,8 @@ class UniFiDriver(BaseBoxDriver):
             poe_capable = bool(pt.get("port_poe", False))
             poe_on = bool(pt.get("poe_enable", False)) if poe_capable else None
             poe_w = safe_float(pt.get("poe_power"), -1.0)
+            op_mode = str(pt.get("op_mode") or "switch").lower()
+            is_wan_port = bool(pt.get("is_uplink")) or "wan" in p_name.lower()
             physical_ports.append(
                 PhysicalPort(
                     id=f"port_{p_idx}",
@@ -569,6 +577,8 @@ class UniFiDriver(BaseBoxDriver):
                     poe_power_w=round(poe_w, 1) if poe_capable and poe_w >= 0 else None,
                     port_idx=p_idx if p_idx > 0 else None,
                     can_poe_cycle=poe_capable and p_idx > 0,
+                    admin_enabled=(op_mode != "off"),
+                    can_toggle=(p_idx > 0 and not is_wan_port and bool(self._gateway_id)),
                 )
             )
 
@@ -590,6 +600,7 @@ class UniFiDriver(BaseBoxDriver):
             supports_exposure_audit=True,
             supports_poe_cycle=any(p.can_poe_cycle for p in physical_ports),
             supports_locate=True,
+            supports_port_control=any(p.can_toggle for p in physical_ports),
         )
 
         return BoxSnapshot(
@@ -681,3 +692,27 @@ class UniFiDriver(BaseBoxDriver):
                 "mac": target_mac,
             },
         )
+
+    async def async_set_port_enabled(self, port_id: str, enabled: bool) -> None:
+        """Administratively enable or disable a LAN RJ45/SFP+ port on the UniFi gateway."""
+        if not self._gateway_id:
+            raise BoxUnsupportedActionError("UniFi gateway device ID not known yet")
+        digits = "".join(ch for ch in str(port_id or "") if ch.isdigit())
+        if not digits:
+            raise BoxDriverError(f"Invalid UniFi port_id: {port_id}")
+        p_idx = int(digits)
+        overrides = [dict(po) for po in self._gateway_port_overrides]
+        matched = False
+        for po in overrides:
+            if safe_int(po.get("port_idx"), 0) == p_idx:
+                po["op_mode"] = "switch" if enabled else "off"
+                matched = True
+                break
+        if not matched:
+            overrides.append({"port_idx": p_idx, "op_mode": "switch" if enabled else "off"})
+        await self._api_request(
+            "PUT",
+            f"rest/device/{self._gateway_id}",
+            json_body={"port_overrides": overrides},
+        )
+        self._gateway_port_overrides = overrides
