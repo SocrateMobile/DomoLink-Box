@@ -1247,6 +1247,29 @@ class DomoLinkBoxPanel extends HTMLElement {
     this._speedtestPollTimer = null;
     this._wpsUntil = 0;
     this._wpsTimer = null;
+    this._hwsDraft = this._defaultHwsDraft();
+    this._hwsClipboard = null;
+  }
+
+  _defaultHwsDraft() {
+    return {
+      id: "",
+      name: "",
+      mode: "weekday_weekend",
+      targets: ["wifi_all"],
+      singleSlot: { off: "23:00", on: "07:00" },
+      weekdaySlots: [{ off: "23:00", on: "07:00" }],
+      weekendSlots: [{ off: "00:30", on: "08:30" }],
+      dailySlots: {
+        mon: [{ off: "23:00", on: "07:00" }],
+        tue: [{ off: "23:00", on: "07:00" }],
+        wed: [{ off: "23:00", on: "07:00" }],
+        thu: [{ off: "23:00", on: "07:00" }],
+        fri: [{ off: "23:00", on: "07:00" }],
+        sat: [{ off: "00:30", on: "08:30" }],
+        sun: [{ off: "00:30", on: "08:30" }],
+      },
+    };
   }
 
   _isDarkTheme() {
@@ -2603,6 +2626,8 @@ class DomoLinkBoxPanel extends HTMLElement {
         ${(() => {
           const hwScheds = Array.isArray(box.hw_schedules) ? box.hw_schedules : [];
           const toggleablePorts = (Array.isArray(box.physical_ports) ? box.physical_ports : []).filter((p) => p.can_toggle);
+          const hasRj45 = toggleablePorts.some((p) => String(p.port_type || "rj45").toLowerCase() === "rj45");
+          const hasSfp = toggleablePorts.some((p) => String(p.port_type || "").toLowerCase().includes("sfp"));
           const dayLabels = [
             ["mon", "Lun"],
             ["tue", "Mar"],
@@ -2612,39 +2637,115 @@ class DomoLinkBoxPanel extends HTMLElement {
             ["sat", "Sam"],
             ["sun", "Dim"],
           ];
-          const targetLabel = (s) => {
-            if (s.target_type === "wifi_primary") return "📶 Wi-Fi Principal";
-            if (s.target_type === "wifi_guest") return "📶 Wi-Fi Invité";
-            if (s.target_type === "wifi_all") return "📶 Wi-Fi Principal + Invité";
-            return `🔌 Port ${s.port_label || s.port_id || ""}`;
+          const draft = this._hwsDraft || this._defaultHwsDraft();
+          const hasClip = Array.isArray(this._hwsClipboard) && this._hwsClipboard.length > 0;
+          const modeLabel = (m) =>
+            m === "daily_weekly"
+              ? "Multi-plages / jour (Lun→Dim)"
+              : m === "weekday_weekend"
+                ? "Semaine / Week-end"
+                : "Plage unique hebdo";
+          const targetChipDefs = [
+            { id: "all", label: "🌐 Global (Tout couper)" },
+            { id: "wifi_all", label: "📶 Wi-Fi Global" },
+            { id: "wifi_primary", label: "📶 Wi-Fi Principal" },
+            ...(caps.supports_guest_wifi ? [{ id: "wifi_guest", label: "📶 Wi-Fi Invité" }] : []),
+            ...(hasRj45 ? [{ id: "rj_all", label: "🔌 RJ45 Global" }] : []),
+            ...(hasSfp ? [{ id: "sfp_all", label: "💠 SFP / SFP+ Global" }] : []),
+            ...toggleablePorts.map((p) => {
+              const isSfp = String(p.port_type || "").toLowerCase().includes("sfp");
+              return {
+                id: `port:${p.id}`,
+                label: `${isSfp ? "💠" : "🔌"} ${p.name} (${String(p.port_type || "RJ45").toUpperCase()})`,
+              };
+            }),
+          ];
+          const labelForTarget = (tid) => {
+            const found = targetChipDefs.find((c) => c.id === tid);
+            if (found) return found.label;
+            if (tid === "all") return "🌐 Global (Tout)";
+            if (tid === "wifi_all") return "📶 Wi-Fi Global";
+            if (tid === "wifi_primary") return "📶 Wi-Fi Principal";
+            if (tid === "wifi_guest") return "📶 Wi-Fi Invité";
+            if (tid === "rj_all") return "🔌 RJ45 Global";
+            if (tid === "sfp_all") return "💠 SFP/SFP+ Global";
+            return tid.startsWith("port:") ? `🔌 Port ${tid.slice(5)}` : tid;
           };
+          const renderSlotsEditor = (scope, slots) => `
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+              ${slots
+                .map(
+                  (sl, idx) => `<div style="display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:8px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);">
+                    <input type="time" class="inp-hws-slot-off" data-scope="${_escapeHtml(scope)}" data-idx="${idx}" value="${_escapeHtml(sl.off || "23:00")}" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:3px 6px;font-size:12px;" />
+                    <span class="sub">→</span>
+                    <input type="time" class="inp-hws-slot-on" data-scope="${_escapeHtml(scope)}" data-idx="${idx}" value="${_escapeHtml(sl.on || "07:00")}" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:3px 6px;font-size:12px;" />
+                    ${
+                      slots.length > 1 || scope !== "single"
+                        ? `<button type="button" class="btn-hws-del-slot" data-scope="${_escapeHtml(scope)}" data-idx="${idx}" style="padding:2px 6px;font-size:11px;" title="Supprimer cette plage">✕</button>`
+                        : ""
+                    }
+                  </div>`
+                )
+                .join("")}
+              ${
+                scope !== "single"
+                  ? `<button type="button" class="btn-hws-add-slot" data-scope="${_escapeHtml(scope)}" style="padding:4px 8px;font-size:11px;">+ Plage</button>
+                     <button type="button" class="btn-hws-copy-slots" data-scope="${_escapeHtml(scope)}" style="padding:4px 8px;font-size:11px;" title="Copier ces plages">📋 Copier</button>
+                     ${
+                       hasClip
+                         ? `<button type="button" class="btn-hws-paste-slots" data-scope="${_escapeHtml(scope)}" style="padding:4px 8px;font-size:11px;border-color:var(--accent);color:var(--accent);" title="Coller les plages copiées">📥 Coller</button>`
+                         : ""
+                     }`
+                  : ""
+              }
+            </div>`;
+          const summarizeRule = (s) => {
+            const ds = s.day_slots || {};
+            const daysWithSlots = dayLabels
+              .map(([k, lbl]) => {
+                const arr = Array.isArray(ds[k]) ? ds[k] : [];
+                return arr.length ? `${lbl}: ${arr.map((x) => `${x.off}→${x.on}`).join(", ")}` : "";
+              })
+              .filter(Boolean);
+            if (daysWithSlots.length === 0) return `Coupure ${s.off_time || "23:00"} → ${s.on_time || "07:00"}`;
+            const uniqVals = new Set(dayLabels.map(([k]) => JSON.stringify(ds[k] || [])));
+            if (uniqVals.size === 1) {
+              const arr = ds.mon || [];
+              return `Lun→Dim : ${arr.map((x) => `${x.off}→${x.on}`).join(", ")}`;
+            }
+            return daysWithSlots.slice(0, 3).join(" • ") + (daysWithSlots.length > 3 ? ` (+${daysWithSlots.length - 3}j)` : "");
+          };
+
           return `<div class="card" style="margin-top:16px;">
-            <strong style="display:block;margin-bottom:4px;">🕒 Planification Horaire — Wi-Fi &amp; Ports RJ45 / SFP+ (${hwScheds.length})</strong>
+            <strong style="display:block;margin-bottom:4px;">🕒 Planificateur Horaire — Wi-Fi &amp; Ports RJ45 / SFP+ (${hwScheds.length})</strong>
             <div class="sub" style="margin-bottom:12px;">
-              Coupez et réactivez automatiquement le Wi-Fi${toggleablePorts.length > 0 ? " ou individuellement chaque port RJ45 / SFP+" : ""} selon les jours et horaires choisis.${
+              1. Sélectionnez les cibles à couper (multi-sélection) → 2. Choisissez votre mode &amp; plages (avec Copier/Coller) → 3. Validez.${
                 toggleablePorts.length === 0
-                  ? " (Coupure individuelle des ports RJ45/SFP+ disponible sur routeurs managés UniFi ; pour les autres box, utilisez les Profils Famille pour couper les appareils filaires.)"
+                  ? " (Le pilotage individuel des ports RJ45/SFP+ est actif sur routeurs managés UniFi ; sur box FAI, utilisez les Profils Famille pour couper les appareils filaires.)"
                   : ""
               }
             </div>
+
             ${
               hwScheds.length > 0
-                ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:14px;">
+                ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;margin-bottom:16px;">
                     ${hwScheds
                       .map((s) => {
-                        const dTxt = (Array.isArray(s.days) ? s.days : [])
-                          .map((d) => (dayLabels.find((x) => x[0] === d) || [d, d])[1])
-                          .join(", ");
-                        return `<div style="padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid ${s.enabled ? "rgba(56,189,248,0.4)" : "rgba(255,255,255,0.1)"};">
+                        const tList = Array.isArray(s.targets) && s.targets.length ? s.targets : [s.target_type === "port" && s.port_id ? `port:${s.port_id}` : (s.target_type || "wifi_primary")];
+                        return `<div style="padding:11px 13px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid ${s.enabled ? "rgba(56,189,248,0.45)" : "rgba(255,255,255,0.1)"};">
                           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                            <strong>${_escapeHtml(s.name || "Plage")}</strong>
+                            <strong>${_escapeHtml(s.name || "Planning")}</strong>
                             <span class="status-pill ${s.enabled ? "ok" : ""}">${s.enabled ? "Actif" : "En pause"}</span>
                           </div>
-                          <div class="sub" style="margin-top:4px;">${_escapeHtml(targetLabel(s))}</div>
-                          <div class="sub" style="margin-top:2px;">Coupure <strong>${_escapeHtml(s.off_time)}</strong> → Reprise <strong>${_escapeHtml(s.on_time)}</strong></div>
-                          <div class="sub" style="margin-top:2px;font-size:11px;">${_escapeHtml(dTxt || "Tous les jours")}</div>
-                          <div style="display:flex;gap:6px;margin-top:8px;">
+                          <div class="sub" style="margin-top:4px;font-size:11px;">${_escapeHtml(modeLabel(s.schedule_mode))}</div>
+                          <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;">
+                            ${tList.map((tid) => `<span class="badge-link" style="font-size:11px;">${_escapeHtml(labelForTarget(tid))}</span>`).join("")}
+                          </div>
+                          <div class="sub" style="margin-top:6px;font-size:11px;line-height:1.4;">${_escapeHtml(summarizeRule(s))}</div>
+                          <div style="display:flex;gap:6px;margin-top:9px;flex-wrap:wrap;">
                             <button class="btn-hw-sched-toggle" data-sid="${_escapeHtml(s.id)}" data-enable="${s.enabled ? "0" : "1"}" ${this._busy ? "disabled" : ""}>${s.enabled ? "⏸ Pause" : "▶ Activer"}</button>
+                            <button class="btn-hw-sched-edit" data-sid="${_escapeHtml(s.id)}" ${this._busy ? "disabled" : ""}>✏️ Éditer</button>
+                            <button class="btn-hw-sched-dup" data-sid="${_escapeHtml(s.id)}" ${this._busy ? "disabled" : ""} title="Copier ce planning dans l'éditeur">📋 Dupliquer</button>
                             <button class="btn-hw-sched-del" data-sid="${_escapeHtml(s.id)}" ${this._busy ? "disabled" : ""}>🗑</button>
                           </div>
                         </div>`;
@@ -2653,27 +2754,72 @@ class DomoLinkBoxPanel extends HTMLElement {
                   </div>`
                 : ""
             }
-            <div style="padding-top:10px;border-top:1px solid rgba(255,255,255,0.08);">
-              <strong style="font-size:13px;">+ Ajouter une plage horaire</strong>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center;">
-                <input id="inp-hws-name" type="text" placeholder="Nom (ex: Nuit semaine)" style="flex:1 1 160px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 10px;font-size:12px;" />
-                <select id="sel-hws-target" style="font-size:12px;padding:6px 10px;border-radius:8px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);">
-                  <option value="wifi_primary">📶 Wi-Fi Principal</option>
-                  ${caps.supports_guest_wifi ? '<option value="wifi_guest">📶 Wi-Fi Invité</option><option value="wifi_all">📶 Wi-Fi Principal + Invité</option>' : ""}
-                  ${toggleablePorts.map((p) => `<option value="port:${_escapeHtml(p.id)}" data-label="${_escapeHtml(p.name)}">🔌 Port ${_escapeHtml(p.name)} (${_escapeHtml((p.port_type || "RJ45").toUpperCase())})</option>`).join("")}
-                </select>
-                <span class="sub">Coupure :</span>
-                <input id="inp-hws-off" type="time" value="23:00" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:5px 8px;" />
-                <span class="sub">→ Reprise :</span>
-                <input id="inp-hws-on" type="time" value="07:00" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:5px 8px;" />
+
+            <div style="padding-top:12px;border-top:1px solid rgba(255,255,255,0.08);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+                <strong style="font-size:13px;">${draft.id ? "✏️ Modifier le planning" : "+ Créer un planning horaire"}</strong>
+                ${draft.id ? `<button type="button" id="btn-hws-reset-draft" style="font-size:11px;padding:4px 8px;">✕ Annuler édition</button>` : ""}
               </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center;">
-                ${dayLabels
-                  .map(
-                    ([k, lbl]) => `<label style="display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:999px;background:rgba(255,255,255,0.06);font-size:11px;cursor:pointer;"><input type="checkbox" class="chk-hws-day" value="${k}" checked /> ${lbl}</label>`
-                  )
+
+              <div class="sub" style="margin-bottom:6px;font-weight:600;">1. Cibles à couper (multi-sélection) :</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;">
+                ${targetChipDefs
+                  .map((c) => {
+                    const selected = draft.targets.includes(c.id);
+                    return `<button type="button" class="btn-hws-target ${selected ? "primary" : ""}" data-tid="${_escapeHtml(c.id)}" style="font-size:12px;padding:6px 10px;">${selected ? "✓ " : ""}${_escapeHtml(c.label)}</button>`;
+                  })
                   .join("")}
-                <button class="primary" id="btn-save-hw-sched" style="margin-left:auto;" ${this._busy ? "disabled" : ""}>✓ Enregistrer la plage</button>
+              </div>
+
+              <div class="sub" style="margin-bottom:6px;font-weight:600;">2. Mode de planification &amp; plages horaires (coupure → reprise) :</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;">
+                <button type="button" class="btn-hws-mode ${draft.mode === "single_weekly" ? "primary" : ""}" data-mode="single_weekly">📅 Plage unique hebdo (Lun→Dim)</button>
+                <button type="button" class="btn-hws-mode ${draft.mode === "weekday_weekend" ? "primary" : ""}" data-mode="weekday_weekend">🗓 Multi-plages Semaine / Week-end</button>
+                <button type="button" class="btn-hws-mode ${draft.mode === "daily_weekly" ? "primary" : ""}" data-mode="daily_weekly">📆 Multi-plages par jour (Lun→Dim)</button>
+              </div>
+
+              ${
+                draft.mode === "single_weekly"
+                  ? `<div style="padding:10px;border-radius:10px;background:rgba(255,255,255,0.03);margin-bottom:12px;">
+                      <div class="sub" style="margin-bottom:6px;">Plage appliquée du Lundi au Dimanche :</div>
+                      ${renderSlotsEditor("single", [draft.singleSlot])}
+                    </div>`
+                  : draft.mode === "weekday_weekend"
+                    ? `<div style="display:grid;gap:10px;margin-bottom:12px;">
+                        <div style="padding:10px;border-radius:10px;background:rgba(255,255,255,0.03);">
+                          <div class="sub" style="margin-bottom:6px;font-weight:600;">Semaine (Lun → Ven)</div>
+                          ${renderSlotsEditor("weekday", draft.weekdaySlots)}
+                        </div>
+                        <div style="padding:10px;border-radius:10px;background:rgba(255,255,255,0.03);">
+                          <div class="sub" style="margin-bottom:6px;font-weight:600;">Week-end (Sam → Dim)</div>
+                          ${renderSlotsEditor("weekend", draft.weekendSlots)}
+                        </div>
+                      </div>`
+                    : `<div style="display:grid;gap:8px;margin-bottom:12px;">
+                        ${
+                          hasClip
+                            ? `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:6px 10px;border-radius:8px;background:rgba(56,189,248,0.1);font-size:12px;">
+                                <span>📋 Presse-papiers : ${this._hwsClipboard.map((x) => `${x.off}→${x.on}`).join(", ")}</span>
+                                <button type="button" id="btn-hws-paste-weekdays" style="padding:3px 8px;font-size:11px;">📥 Coller → Lun–Ven</button>
+                                <button type="button" id="btn-hws-paste-alldays" style="padding:3px 8px;font-size:11px;">📥 Coller → Tous (Lun–Dim)</button>
+                              </div>`
+                            : ""
+                        }
+                        ${dayLabels
+                          .map(
+                            ([dKey, dLbl]) => `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:7px 10px;border-radius:8px;background:rgba(255,255,255,0.03);">
+                              <strong style="min-width:42px;font-size:12px;">${dLbl}</strong>
+                              ${renderSlotsEditor(`day:${dKey}`, draft.dailySlots[dKey] || [])}
+                            </div>`
+                          )
+                          .join("")}
+                      </div>`
+              }
+
+              <div class="sub" style="margin-bottom:6px;font-weight:600;">3. Valider &amp; Sauvegarder :</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <input id="inp-hws-name" type="text" placeholder="Nom du planning (ex: Nuit Wi-Fi + RJ45)" value="${_escapeHtml(draft.name || "")}" style="flex:1 1 220px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:8px 12px;font-size:12px;" />
+                <button class="primary" id="btn-save-hw-sched" ${this._busy ? "disabled" : ""}>✓ ${draft.id ? "Mettre à jour" : "Valider & Sauvegarder"}</button>
               </div>
             </div>
           </div>`;
@@ -3870,35 +4016,218 @@ class DomoLinkBoxPanel extends HTMLElement {
       };
     });
 
+    const getScopeArray = (scope) => {
+      const d = this._hwsDraft;
+      if (scope === "single") return [d.singleSlot];
+      if (scope === "weekday") return d.weekdaySlots;
+      if (scope === "weekend") return d.weekendSlots;
+      if (scope.startsWith("day:")) {
+        const dk = scope.slice(4);
+        if (!Array.isArray(d.dailySlots[dk])) d.dailySlots[dk] = [];
+        return d.dailySlots[dk];
+      }
+      return [];
+    };
+
+    const inpHwsName = sr.getElementById("inp-hws-name");
+    if (inpHwsName) {
+      inpHwsName.oninput = () => {
+        this._hwsDraft.name = inpHwsName.value;
+      };
+    }
+
+    const btnResetDraft = sr.getElementById("btn-hws-reset-draft");
+    if (btnResetDraft) {
+      btnResetDraft.onclick = () => {
+        this._hwsDraft = this._defaultHwsDraft();
+        this._render();
+      };
+    }
+
+    sr.querySelectorAll(".btn-hws-target").forEach((b) => {
+      b.onclick = () => {
+        const tid = b.dataset.tid;
+        const cur = this._hwsDraft.targets;
+        if (cur.includes(tid)) {
+          this._hwsDraft.targets = cur.filter((x) => x !== tid);
+        } else {
+          this._hwsDraft.targets = [...cur, tid];
+        }
+        this._render();
+      };
+    });
+
+    sr.querySelectorAll(".btn-hws-mode").forEach((b) => {
+      b.onclick = () => {
+        this._hwsDraft.mode = b.dataset.mode;
+        this._render();
+      };
+    });
+
+    sr.querySelectorAll(".inp-hws-slot-off").forEach((inp) => {
+      inp.onchange = () => {
+        const arr = getScopeArray(inp.dataset.scope);
+        const idx = Number(inp.dataset.idx || 0);
+        if (arr[idx]) arr[idx].off = inp.value;
+      };
+    });
+
+    sr.querySelectorAll(".inp-hws-slot-on").forEach((inp) => {
+      inp.onchange = () => {
+        const arr = getScopeArray(inp.dataset.scope);
+        const idx = Number(inp.dataset.idx || 0);
+        if (arr[idx]) arr[idx].on = inp.value;
+      };
+    });
+
+    sr.querySelectorAll(".btn-hws-add-slot").forEach((b) => {
+      b.onclick = () => {
+        const arr = getScopeArray(b.dataset.scope);
+        arr.push({ off: "13:00", on: "14:00" });
+        this._render();
+      };
+    });
+
+    sr.querySelectorAll(".btn-hws-del-slot").forEach((b) => {
+      b.onclick = () => {
+        const arr = getScopeArray(b.dataset.scope);
+        const idx = Number(b.dataset.idx || 0);
+        if (idx >= 0 && idx < arr.length) arr.splice(idx, 1);
+        this._render();
+      };
+    });
+
+    sr.querySelectorAll(".btn-hws-copy-slots").forEach((b) => {
+      b.onclick = () => {
+        const arr = getScopeArray(b.dataset.scope);
+        this._hwsClipboard = arr.map((s) => ({ off: s.off, on: s.on }));
+        this._notify(`${this._hwsClipboard.length} plage(s) copiée(s)`);
+        this._render();
+      };
+    });
+
+    sr.querySelectorAll(".btn-hws-paste-slots").forEach((b) => {
+      b.onclick = () => {
+        if (!this._hwsClipboard || !this._hwsClipboard.length) return;
+        const cloned = this._hwsClipboard.map((s) => ({ off: s.off, on: s.on }));
+        const scope = b.dataset.scope;
+        if (scope === "weekday") this._hwsDraft.weekdaySlots = cloned;
+        else if (scope === "weekend") this._hwsDraft.weekendSlots = cloned;
+        else if (scope.startsWith("day:")) this._hwsDraft.dailySlots[scope.slice(4)] = cloned;
+        this._notify("Plages collées");
+        this._render();
+      };
+    });
+
+    const btnPasteWk = sr.getElementById("btn-hws-paste-weekdays");
+    if (btnPasteWk) {
+      btnPasteWk.onclick = () => {
+        if (!this._hwsClipboard) return;
+        ["mon", "tue", "wed", "thu", "fri"].forEach((k) => {
+          this._hwsDraft.dailySlots[k] = this._hwsClipboard.map((s) => ({ off: s.off, on: s.on }));
+        });
+        this._notify("Plages collées sur Lun → Ven");
+        this._render();
+      };
+    }
+
+    const btnPasteAll = sr.getElementById("btn-hws-paste-alldays");
+    if (btnPasteAll) {
+      btnPasteAll.onclick = () => {
+        if (!this._hwsClipboard) return;
+        ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].forEach((k) => {
+          this._hwsDraft.dailySlots[k] = this._hwsClipboard.map((s) => ({ off: s.off, on: s.on }));
+        });
+        this._notify("Plages collées sur tous les jours (Lun → Dim)");
+        this._render();
+      };
+    }
+
+    const loadScheduleIntoDraft = (sched, duplicate = false) => {
+      const ds = sched.day_slots || {};
+      const cloneDay = (k) => (Array.isArray(ds[k]) ? ds[k].map((s) => ({ off: s.off, on: s.on })) : []);
+      const targets = Array.isArray(sched.targets) && sched.targets.length
+        ? [...sched.targets]
+        : [sched.target_type === "port" && sched.port_id ? `port:${sched.port_id}` : (sched.target_type || "wifi_primary")];
+      this._hwsDraft = {
+        id: duplicate ? "" : (sched.id || ""),
+        name: duplicate ? `${sched.name || "Planning"} (copie)` : (sched.name || ""),
+        mode: sched.schedule_mode || "daily_weekly",
+        targets,
+        singleSlot: cloneDay("mon")[0] || { off: sched.off_time || "23:00", on: sched.on_time || "07:00" },
+        weekdaySlots: cloneDay("mon").length ? cloneDay("mon") : [{ off: "23:00", on: "07:00" }],
+        weekendSlots: cloneDay("sat").length ? cloneDay("sat") : [{ off: "00:30", on: "08:30" }],
+        dailySlots: {
+          mon: cloneDay("mon"),
+          tue: cloneDay("tue"),
+          wed: cloneDay("wed"),
+          thu: cloneDay("thu"),
+          fri: cloneDay("fri"),
+          sat: cloneDay("sat"),
+          sun: cloneDay("sun"),
+        },
+      };
+      this._render();
+    };
+
+    sr.querySelectorAll(".btn-hw-sched-edit").forEach((b) => {
+      b.onclick = () => {
+        const cur = (box.hw_schedules || []).find((s) => s.id === b.dataset.sid);
+        if (cur) loadScheduleIntoDraft(cur, false);
+      };
+    });
+
+    sr.querySelectorAll(".btn-hw-sched-dup").forEach((b) => {
+      b.onclick = () => {
+        const cur = (box.hw_schedules || []).find((s) => s.id === b.dataset.sid);
+        if (cur) {
+          loadScheduleIntoDraft(cur, true);
+          this._notify("Planning copié dans l'éditeur");
+        }
+      };
+    });
+
     const btnSaveHwSched = sr.getElementById("btn-save-hw-sched");
     if (btnSaveHwSched) {
       btnSaveHwSched.onclick = () => {
-        const name = (sr.getElementById("inp-hws-name")?.value || "").trim() || "Plage horaire";
-        const selEl = sr.getElementById("sel-hws-target");
-        const rawTarget = selEl ? selEl.value : "wifi_primary";
-        const isPort = rawTarget.startsWith("port:");
-        const portId = isPort ? rawTarget.slice(5) : "";
-        const portLabel = isPort && selEl && selEl.selectedOptions[0]
-          ? (selEl.selectedOptions[0].dataset.label || portId)
-          : "";
-        const days = Array.from(sr.querySelectorAll(".chk-hws-day:checked")).map((el) => el.value);
-        const offTime = sr.getElementById("inp-hws-off")?.value || "23:00";
-        const onTime = sr.getElementById("inp-hws-on")?.value || "07:00";
+        const d = this._hwsDraft;
+        if (!d.targets || d.targets.length === 0) {
+          this._notify("Sélectionnez au moins une cible à couper");
+          return;
+        }
+        const name = (sr.getElementById("inp-hws-name")?.value || d.name || "").trim() || "Planning horaire";
+        const daySlots = {};
+        const clone = (arr) => (arr || []).map((s) => ({ off: s.off, on: s.on }));
+        if (d.mode === "single_weekly") {
+          ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].forEach((k) => {
+            daySlots[k] = [{ off: d.singleSlot.off, on: d.singleSlot.on }];
+          });
+        } else if (d.mode === "weekday_weekend") {
+          ["mon", "tue", "wed", "thu", "fri"].forEach((k) => {
+            daySlots[k] = clone(d.weekdaySlots);
+          });
+          ["sat", "sun"].forEach((k) => {
+            daySlots[k] = clone(d.weekendSlots);
+          });
+        } else {
+          ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].forEach((k) => {
+            daySlots[k] = clone(d.dailySlots[k]);
+          });
+        }
         this._callAdminWs(
           {
             type: "domolink_box/save_hw_schedule",
             entry_id: box.entry_id,
+            id: d.id || "",
             name,
-            target_type: isPort ? "port" : rawTarget,
-            port_id: portId,
-            port_label: portLabel,
-            days,
-            off_time: offTime,
-            on_time: onTime,
+            schedule_mode: d.mode,
+            targets: d.targets,
+            day_slots: daySlots,
             enabled: true,
           },
-          `Plage horaire « ${name} » enregistrée`
+          `Planning « ${name} » sauvegardé`
         );
+        this._hwsDraft = this._defaultHwsDraft();
       };
     }
 
@@ -3914,7 +4243,7 @@ class DomoLinkBoxPanel extends HTMLElement {
             ...cur,
             enabled: b.dataset.enable === "1",
           },
-          b.dataset.enable === "1" ? "Plage activée" : "Plage mise en pause"
+          b.dataset.enable === "1" ? "Planning activé" : "Planning mis en pause"
         );
       };
     });
@@ -3927,7 +4256,7 @@ class DomoLinkBoxPanel extends HTMLElement {
             entry_id: box.entry_id,
             schedule_id: b.dataset.sid,
           },
-          "Plage horaire supprimée"
+          "Planning supprimé"
         );
     });
 

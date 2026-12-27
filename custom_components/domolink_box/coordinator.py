@@ -601,24 +601,50 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                 except Exception as err:
                     _LOGGER.debug("Wi-Fi scheduler transition failed: %s", err)
 
-        # Evaluate rich weekday-aware Wi-Fi & physical port (RJ45/SFP+) schedule rules
+        # Evaluate rich multi-target, multi-slot weekday Wi-Fi & RJ45/SFP+ schedule rules
         now_dt = datetime.now()
         target_states: dict[str, bool] = {}
+        toggleable_rj45 = [
+            p.id for p in snap.physical_ports if p.can_toggle and p.port_type == "rj45"
+        ]
+        toggleable_sfp = [
+            p.id for p in snap.physical_ports if p.can_toggle and "sfp" in (p.port_type or "").lower()
+        ]
+        toggleable_all_ports = [p.id for p in snap.physical_ports if p.can_toggle]
+
+        def _expand_targets(rule_obj: dict[str, Any]) -> list[str]:
+            raw_t = rule_obj.get("targets")
+            if not isinstance(raw_t, list) or not raw_t:
+                tt = str(rule_obj.get("target_type") or "")
+                raw_t = [f"port:{rule_obj['port_id']}"] if (tt == "port" and rule_obj.get("port_id")) else [tt]
+            expanded: list[str] = []
+            for t in raw_t:
+                ts = str(t or "").strip()
+                if ts == "all":
+                    expanded.append("wifi_primary")
+                    if snap.capabilities.supports_guest_wifi:
+                        expanded.append("wifi_guest")
+                    expanded.extend(f"port:{pid}" for pid in toggleable_all_ports)
+                elif ts == "wifi_all":
+                    expanded.append("wifi_primary")
+                    if snap.capabilities.supports_guest_wifi:
+                        expanded.append("wifi_guest")
+                elif ts in ("wifi_primary", "wifi_guest"):
+                    expanded.append(ts)
+                elif ts == "rj_all":
+                    expanded.extend(f"port:{pid}" for pid in toggleable_rj45)
+                elif ts == "sfp_all":
+                    expanded.extend(f"port:{pid}" for pid in toggleable_sfp)
+                elif ts.startswith("port:") and len(ts) > 5:
+                    expanded.append(ts)
+            return list(dict.fromkeys(expanded))
+
         for rule in self.store.get_hw_schedules():
             if not rule.get("enabled", True):
                 continue
             in_q = is_rule_in_quiet_window(rule, now_dt)
-            tt = str(rule.get("target_type") or "")
-            if tt == "wifi_primary":
-                target_states["wifi_primary"] = target_states.get("wifi_primary", False) or in_q
-            elif tt == "wifi_guest":
-                target_states["wifi_guest"] = target_states.get("wifi_guest", False) or in_q
-            elif tt == "wifi_all":
-                target_states["wifi_primary"] = target_states.get("wifi_primary", False) or in_q
-                target_states["wifi_guest"] = target_states.get("wifi_guest", False) or in_q
-            elif tt == "port" and rule.get("port_id"):
-                pkey = f"port:{rule['port_id']}"
-                target_states[pkey] = target_states.get(pkey, False) or in_q
+            for tkey in _expand_targets(rule):
+                target_states[tkey] = target_states.get(tkey, False) or in_q
 
         for tkey, in_quiet in target_states.items():
             if tkey not in self._last_hw_target_quiet:

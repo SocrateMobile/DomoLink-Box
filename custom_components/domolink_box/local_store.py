@@ -548,29 +548,81 @@ class DomoLinkBoxLocalStore:
         return [dict(s) for s in self.data.get("hw_schedules", {}).values()]
 
     async def async_save_hw_schedule(self, rule: dict[str, Any]) -> dict[str, Any]:
-        """Create or update a Wi-Fi or physical port time schedule rule."""
+        """Create or update a multi-target, multi-slot Wi-Fi / RJ45 / SFP+ schedule rule."""
         await self.async_load()
         schedules: dict[str, dict[str, Any]] = self.data.setdefault("hw_schedules", {})
         sid = str(rule.get("id") or "").strip() or uuid.uuid4().hex[:8]
-        target_type = str(rule.get("target_type") or "wifi_primary").strip().lower()
-        if target_type not in ("wifi_primary", "wifi_guest", "wifi_all", "port"):
-            target_type = "wifi_primary"
-        raw_days = rule.get("days")
         valid_days = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-        days = (
-            [str(d).strip().lower() for d in raw_days if str(d).strip().lower() in valid_days]
-            if isinstance(raw_days, list) and raw_days
-            else list(valid_days)
+
+        # Normalize targets list (multi-select: all, wifi_all, wifi_primary, wifi_guest, rj_all, sfp_all, port:<id>)
+        raw_targets = rule.get("targets")
+        targets: list[str] = []
+        if isinstance(raw_targets, list) and raw_targets:
+            for t in raw_targets:
+                ts = str(t or "").strip()
+                if ts and ts not in targets:
+                    targets.append(ts)
+        else:
+            tt = str(rule.get("target_type") or "wifi_primary").strip().lower()
+            if tt == "port" and rule.get("port_id"):
+                targets.append(f"port:{str(rule['port_id']).strip()}")
+            elif tt in ("all", "wifi_all", "wifi_primary", "wifi_guest", "rj_all", "sfp_all"):
+                targets.append(tt)
+            else:
+                targets.append("wifi_primary")
+
+        schedule_mode = str(rule.get("schedule_mode") or "single_weekly").strip().lower()
+        if schedule_mode not in ("single_weekly", "weekday_weekend", "daily_weekly"):
+            schedule_mode = "single_weekly"
+
+        # Normalize day_slots: { "mon": [{"off": "23:00", "on": "07:00"}, ...], ... }
+        raw_day_slots = rule.get("day_slots")
+        day_slots: dict[str, list[dict[str, str]]] = {}
+        if isinstance(raw_day_slots, dict) and raw_day_slots:
+            for d in valid_days:
+                slots_in = raw_day_slots.get(d) or []
+                clean_slots: list[dict[str, str]] = []
+                if isinstance(slots_in, list):
+                    for sl in slots_in:
+                        if not isinstance(sl, dict):
+                            continue
+                        off_v = str(sl.get("off") or sl.get("off_time") or "").strip()
+                        on_v = str(sl.get("on") or sl.get("on_time") or "").strip()
+                        if off_v and on_v and off_v != on_v:
+                            clean_slots.append({"off": off_v, "on": on_v})
+                day_slots[d] = clean_slots
+        else:
+            raw_days = rule.get("days")
+            days = (
+                [str(d).strip().lower() for d in raw_days if str(d).strip().lower() in valid_days]
+                if isinstance(raw_days, list) and raw_days
+                else list(valid_days)
+            )
+            off_v = str(rule.get("off_time") or "23:00").strip()
+            on_v = str(rule.get("on_time") or "07:00").strip()
+            for d in valid_days:
+                day_slots[d] = [{"off": off_v, "on": on_v}] if d in days else []
+
+        target_labels = rule.get("target_labels")
+        clean_labels = (
+            [str(x).strip() for x in target_labels if str(x).strip()]
+            if isinstance(target_labels, list)
+            else []
         )
+
         normalized = {
             "id": sid,
-            "name": str(rule.get("name") or "Plage horaire").strip() or "Plage horaire",
-            "target_type": target_type,
-            "port_id": str(rule.get("port_id") or "").strip() if target_type == "port" else "",
-            "port_label": str(rule.get("port_label") or "").strip() if target_type == "port" else "",
-            "days": list(dict.fromkeys(days)) or list(valid_days),
-            "off_time": str(rule.get("off_time") or "23:00").strip(),
-            "on_time": str(rule.get("on_time") or "07:00").strip(),
+            "name": str(rule.get("name") or "Planning horaire").strip() or "Planning horaire",
+            "schedule_mode": schedule_mode,
+            "targets": targets,
+            "target_labels": clean_labels,
+            "target_type": targets[0] if len(targets) == 1 and not targets[0].startswith("port:") else ("port" if len(targets) == 1 else "multi"),
+            "port_id": targets[0][5:] if len(targets) == 1 and targets[0].startswith("port:") else str(rule.get("port_id") or ""),
+            "port_label": str(rule.get("port_label") or "").strip(),
+            "day_slots": day_slots,
+            "days": [d for d in valid_days if day_slots.get(d)],
+            "off_time": str(rule.get("off_time") or (next((s["off"] for d in valid_days for s in day_slots.get(d, [])), "23:00"))),
+            "on_time": str(rule.get("on_time") or (next((s["on"] for d in valid_days for s in day_slots.get(d, [])), "07:00"))),
             "enabled": bool(rule.get("enabled", True)),
         }
         schedules[sid] = normalized

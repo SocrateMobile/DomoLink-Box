@@ -221,3 +221,54 @@ def test_weekday_hw_scheduler_and_unifi_port_control() -> None:
         assert store.get_hw_schedules() == []
 
     asyncio.run(_run())
+
+
+def test_multi_slot_multi_target_hw_scheduler() -> None:
+    """Verify multi-slot day_slots evaluation (same-day + midnight wrap) and multi-target persistence."""
+    from datetime import datetime
+    from custom_components.domolink_box.wifi_scheduler import is_rule_in_quiet_window
+
+    rule = {
+        "enabled": True,
+        "schedule_mode": "daily_weekly",
+        "targets": ["wifi_all", "rj_all", "sfp_all", "port:port_2"],
+        "day_slots": {
+            "mon": [
+                {"off": "13:00", "on": "14:00"},
+                {"off": "23:00", "on": "07:00"},
+            ],
+            "tue": [],
+            "wed": [],
+            "thu": [],
+            "fri": [],
+            "sat": [{"off": "01:00", "on": "09:00"}],
+            "sun": [],
+        },
+    }
+    # Monday 13:30 -> quiet (slot 1)
+    assert is_rule_in_quiet_window(rule, datetime(2026, 12, 28, 13, 30)) is True
+    # Monday 15:00 -> NOT quiet
+    assert is_rule_in_quiet_window(rule, datetime(2026, 12, 28, 15, 0)) is False
+    # Tuesday 03:00 -> quiet (Monday midnight wrap slot 2)
+    assert is_rule_in_quiet_window(rule, datetime(2026, 12, 29, 3, 0)) is True
+    # Tuesday 08:00 -> NOT quiet
+    assert is_rule_in_quiet_window(rule, datetime(2026, 12, 29, 8, 0)) is False
+    # Saturday 05:00 -> quiet
+    assert is_rule_in_quiet_window(rule, datetime(2026, 12, 26, 5, 0)) is True
+
+    async def _run() -> None:
+        store = DomoLinkBoxLocalStore(MagicMock(), "entry_v48")
+        store._store = None
+        saved = await store.async_save_hw_schedule(
+            {
+                "name": "Global Nuit + Midi",
+                "schedule_mode": "daily_weekly",
+                "targets": ["all", "sfp_all"],
+                "day_slots": rule["day_slots"],
+            }
+        )
+        assert saved["targets"] == ["all", "sfp_all"]
+        assert len(saved["day_slots"]["mon"]) == 2
+        assert saved["schedule_mode"] == "daily_weekly"
+
+    asyncio.run(_run())
