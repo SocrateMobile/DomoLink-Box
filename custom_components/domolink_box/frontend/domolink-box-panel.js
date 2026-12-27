@@ -467,6 +467,7 @@ function _renderSpeedometerSvg(liveMbps, phase, serverLabel, liveLatencyMs = nul
 }
 
 const TAG_ICONS = {
+  audio: "🎵",
   camera: "📷",
   nas: "🗄️",
   server: "🖥️",
@@ -1207,6 +1208,9 @@ class DomoLinkBoxPanel extends HTMLElement {
     this._searchFocused = false;
     this._acIndex = -1;
     this._hostFilter = "online";
+    this._hostTagFilter = "";
+    this._hostSortCol = "status";
+    this._hostSortDir = "desc";
     this._meshShowAll = false;
     this._meshFilter = "all";
     this._meshBandFilters = [];
@@ -2463,15 +2467,33 @@ class DomoLinkBoxPanel extends HTMLElement {
         </div>
       `;
     } else if (this._activeTab === "hosts") {
+      const uniqueTags = Array.from(
+        new Set(
+          hosts
+            .map((h) => String(h.custom_tag || "").trim())
+            .filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b, "fr", { sensitivity: "base" }));
+      const sortArrow = (col) =>
+        this._hostSortCol === col ? (this._hostSortDir === "asc" ? " ▲" : " ▼") : "";
       tabContent = `
         <div class="card">
-          <div class="actions" style="justify-content:space-between;margin-bottom:8px;">
+          <div class="actions" style="justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
             <div class="ac-wrap">
-              <input type="search" id="inp-host-search" autocomplete="off" placeholder="Rechercher nom, IP ou MAC (ex: Onkyo, 192.168.1.28, CC:8C...)..." value="${_escapeHtml(this._hostSearch)}" />
+              <input type="search" id="inp-host-search" autocomplete="off" placeholder="Rechercher nom, IP, MAC ou étiquette (ex: B&O, 192.168.1.28)..." value="${_escapeHtml(this._hostSearch)}" />
               <button class="ac-clear" id="btn-clear-search" title="Effacer" style="display:${this._hostSearch ? "block" : "none"};">✕</button>
               <div class="ac-list" id="ac-dropdown" style="display:none;"></div>
             </div>
-            <div class="actions">
+            <div class="actions" style="flex-wrap:wrap;gap:6px;">
+              <select id="sel-host-tag-filter" title="Filtrer par étiquette" style="font-size:12px;padding:6px 10px;border-radius:10px;background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);">
+                <option value="">🏷️ Toutes étiquettes</option>
+                <option value="__none__" ${this._hostTagFilter === "__none__" ? "selected" : ""}>Sans étiquette</option>
+                ${uniqueTags
+                  .map(
+                    (t) => `<option value="${_escapeHtml(t)}" ${this._hostTagFilter === t ? "selected" : ""}>${TAG_ICONS[t.toLowerCase()] || "🏷️"} ${_escapeHtml(t)}</option>`
+                  )
+                  .join("")}
+              </select>
               <button class="flt-btn ${this._hostFilter === "online" ? "primary" : ""}" data-flt="online">En ligne (${onlineHosts})</button>
               <button class="flt-btn ${this._hostFilter === "wifi" ? "primary" : ""}" data-flt="wifi">Wi-Fi</button>
               <button class="flt-btn ${this._hostFilter === "ethernet" ? "primary" : ""}" data-flt="ethernet">Ethernet</button>
@@ -2481,7 +2503,15 @@ class DomoLinkBoxPanel extends HTMLElement {
           <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Statut</th><th>Appareil</th><th>Connexion</th><th>Qualité Wi-Fi</th><th>Rattaché à</th><th>IPv4 / MAC</th><th>Actions</th></tr>
+              <tr>
+                <th class="th-sort" data-sort="status" style="cursor:pointer;user-select:none;" title="Trier par statut">Statut${sortArrow("status")}</th>
+                <th class="th-sort" data-sort="name" style="cursor:pointer;user-select:none;" title="Trier par nom">Appareil${sortArrow("name")}</th>
+                <th class="th-sort" data-sort="conn" style="cursor:pointer;user-select:none;" title="Trier par connexion">Connexion${sortArrow("conn")}</th>
+                <th class="th-sort" data-sort="rssi" style="cursor:pointer;user-select:none;" title="Trier par signal Wi-Fi">Qualité Wi-Fi${sortArrow("rssi")}</th>
+                <th class="th-sort" data-sort="parent" style="cursor:pointer;user-select:none;" title="Trier par point d'accès">Rattaché à${sortArrow("parent")}</th>
+                <th class="th-sort" data-sort="ip" style="cursor:pointer;user-select:none;" title="Trier par adresse IPv4">IPv4 / MAC${sortArrow("ip")}</th>
+                <th>Actions</th>
+              </tr>
             </thead>
             <tbody id="hosts-tbody"></tbody>
           </table>
@@ -3585,27 +3615,38 @@ class DomoLinkBoxPanel extends HTMLElement {
 
       ${
         this._aliasModal
-          ? `<div class="modal-bg" id="alias-modal-bg">
-              <div class="modal">
-                <h2 style="margin-top:0;font-size:17px;">Renommer & Taguer</h2>
-                <div class="sub" style="margin-bottom:12px;">MAC : <code>${_escapeHtml(this._aliasModal.mac)}</code></div>
-                <div style="display:flex;flex-direction:column;gap:10px;">
-                  <input type="search" id="inp-alias-name" placeholder="Nom personnalisé" value="${_escapeHtml(this._aliasModal.name)}" />
-                  <select id="sel-alias-tag">
-                    <option value="">Sans catégorie</option>
-                    ${Object.keys(TAG_ICONS)
-                      .map(
-                        (t) => `<option value="${t}" ${this._aliasModal.tag === t ? "selected" : ""}>${TAG_ICONS[t]} ${t}</option>`
-                      )
-                      .join("")}
-                  </select>
+          ? (() => {
+              const knownTags = Array.from(
+                new Set([
+                  ...Object.keys(TAG_ICONS),
+                  ...hosts.map((h) => String(h.custom_tag || "").trim()).filter(Boolean),
+                ])
+              );
+              const curTag = String(this._aliasModal.tag || "").trim();
+              const isPreset = knownTags.includes(curTag);
+              return `<div class="modal-bg" id="alias-modal-bg">
+                <div class="modal">
+                  <h2 style="margin-top:0;font-size:17px;">Renommer &amp; Étiqueter</h2>
+                  <div class="sub" style="margin-bottom:12px;">MAC : <code>${_escapeHtml(this._aliasModal.mac)}</code></div>
+                  <div style="display:flex;flex-direction:column;gap:10px;">
+                    <input type="search" id="inp-alias-name" placeholder="Nom personnalisé" value="${_escapeHtml(this._aliasModal.name)}" />
+                    <select id="sel-alias-tag">
+                      <option value="">Sans étiquette</option>
+                      ${knownTags
+                        .map(
+                          (t) => `<option value="${_escapeHtml(t)}" ${curTag === t ? "selected" : ""}>${TAG_ICONS[t.toLowerCase()] || "🏷️"} ${_escapeHtml(t)}</option>`
+                        )
+                        .join("")}
+                    </select>
+                    <input type="text" id="inp-alias-custom-tag" placeholder="Ou créez une étiquette libre (ex: B&O, Home-Cinéma)..." value="${!isPreset ? _escapeHtml(curTag) : ""}" style="background:#0d1117;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 12px;" />
+                  </div>
+                  <div class="actions" style="justify-content:flex-end;margin-top:16px;">
+                    <button id="btn-cancel-alias">Annuler</button>
+                    <button class="primary" id="btn-save-alias">Enregistrer</button>
+                  </div>
                 </div>
-                <div class="actions" style="justify-content:flex-end;margin-top:16px;">
-                  <button id="btn-cancel-alias">Annuler</button>
-                  <button class="primary" id="btn-save-alias">Enregistrer</button>
-                </div>
-              </div>
-            </div>`
+              </div>`;
+            })()
           : ""
       }
 
@@ -4464,7 +4505,8 @@ class DomoLinkBoxPanel extends HTMLElement {
     if (btnSaveAlias && this._aliasModal) {
       btnSaveAlias.onclick = () => {
         const nameVal = (sr.getElementById("inp-alias-name") || {}).value || "";
-        const tagVal = (sr.getElementById("sel-alias-tag") || {}).value || "";
+        const customTagVal = ((sr.getElementById("inp-alias-custom-tag") || {}).value || "").trim();
+        const tagVal = customTagVal || (sr.getElementById("sel-alias-tag") || {}).value || "";
         const mac = this._aliasModal.mac;
         this._aliasModal = null;
         this._callAdminWs(
@@ -4646,12 +4688,74 @@ class DomoLinkBoxPanel extends HTMLElement {
     }
 
     const tbody = sr.getElementById("hosts-tbody");
+    const selTagFilter = sr.getElementById("sel-host-tag-filter");
+    if (selTagFilter) {
+      selTagFilter.onchange = () => {
+        this._hostTagFilter = selTagFilter.value || "";
+        this._renderHostsAndAutocomplete(box);
+      };
+    }
+    sr.querySelectorAll(".th-sort").forEach((th) => {
+      th.onclick = () => {
+        const col = th.dataset.sort;
+        if (this._hostSortCol === col) {
+          this._hostSortDir = this._hostSortDir === "asc" ? "desc" : "asc";
+        } else {
+          this._hostSortCol = col;
+          this._hostSortDir = col === "status" || col === "rssi" ? "desc" : "asc";
+        }
+        this._render();
+      };
+    });
     if (tbody) {
+      const ipToNum = (ip) => {
+        const parts = String(ip || "").split(".").map((n) => Number(n));
+        if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return 0;
+        return ((parts[0] << 24) >>> 0) + (parts[1] << 16) + (parts[2] << 8) + parts[3];
+      };
       const filtered = hosts.filter((h) => {
         if (this._hostFilter === "online" && !h.active) return false;
         if (this._hostFilter === "wifi" && h.connection_type !== "wifi") return false;
         if (this._hostFilter === "ethernet" && h.connection_type !== "ethernet") return false;
+        if (this._hostTagFilter === "__none__" && h.custom_tag) return false;
+        if (
+          this._hostTagFilter &&
+          this._hostTagFilter !== "__none__" &&
+          String(h.custom_tag || "").toLowerCase() !== this._hostTagFilter.toLowerCase()
+        ) {
+          return false;
+        }
         return this._hostMatchesQuery(h, q, qNorm);
+      });
+      const dir = this._hostSortDir === "asc" ? 1 : -1;
+      const col = this._hostSortCol || "status";
+      filtered.sort((a, b) => {
+        if (col === "status") {
+          const sa = (a.active ? 2 : 0) - (a.blocked ? 1 : 0);
+          const sb = (b.active ? 2 : 0) - (b.blocked ? 1 : 0);
+          if (sa !== sb) return (sa - sb) * dir;
+          return String(a.hostname || "").localeCompare(String(b.hostname || ""), "fr", { sensitivity: "base" });
+        }
+        if (col === "name") {
+          return String(a.hostname || "").localeCompare(String(b.hostname || ""), "fr", { sensitivity: "base" }) * dir;
+        }
+        if (col === "conn") {
+          return String(a.connection_type || "").localeCompare(String(b.connection_type || ""), "fr") * dir;
+        }
+        if (col === "rssi") {
+          const ra = a.rssi_dbm != null ? Number(a.rssi_dbm) : -999;
+          const rb = b.rssi_dbm != null ? Number(b.rssi_dbm) : -999;
+          return (ra - rb) * dir;
+        }
+        if (col === "parent") {
+          const pa = String(a.parent_node_name || dev.model_name || "Box");
+          const pb = String(b.parent_node_name || dev.model_name || "Box");
+          return pa.localeCompare(pb, "fr", { sensitivity: "base" }) * dir;
+        }
+        if (col === "ip") {
+          return (ipToNum(a.ipv4) - ipToNum(b.ipv4)) * dir;
+        }
+        return 0;
       });
       tbody.innerHTML =
         filtered.length === 0

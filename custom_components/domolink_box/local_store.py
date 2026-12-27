@@ -191,7 +191,7 @@ class DomoLinkBoxLocalStore:
         mac_up = mac.strip().upper()
         aliases = self.data.setdefault("aliases", {})
         clean_name = name.strip()
-        clean_tag = tag.strip().lower()
+        clean_tag = tag.strip()
         if not clean_name and not clean_tag:
             aliases.pop(mac_up, None)
         else:
