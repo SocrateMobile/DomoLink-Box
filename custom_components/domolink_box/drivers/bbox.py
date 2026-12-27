@@ -625,7 +625,7 @@ class BboxDriver(BaseBoxDriver):
             supports_guest_wifi=bool(guest_blk),
             supports_guest_wifi_qr=bool(wifi.guest_ssid and wifi.guest_key),
             supports_led_toggle=bool(disp),
-            supports_wps=False,
+            supports_wps=True,
             supports_call_log=bool(call_list),
             supports_temperature=(device.cpu_temp_c is not None),
             supports_repeaters=bool(repeaters),
@@ -660,6 +660,14 @@ class BboxDriver(BaseBoxDriver):
             await self._api_request("PUT", "wireless", data={"guest.enable": val}, params=params)
         else:
             await self._api_request("PUT", "wireless", data={"radio.enable": val}, params=params)
+
+    async def async_start_wps(self) -> None:
+        """Trigger a 120s WPS Push-Button pairing window on Bbox."""
+        params = await self._fetch_btoken_params()
+        try:
+            await self._api_request("POST", "wireless/wps", params=params)
+        except BoxDriverError:
+            await self._api_request("PUT", "wireless/wps", data={"state": "1"}, params=params)
 
     async def async_set_led(self, enabled: bool) -> None:
         """Toggle Bbox front-panel LED luminosity."""

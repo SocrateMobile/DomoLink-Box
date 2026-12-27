@@ -49,6 +49,10 @@ async def _do_clear_calls(coord: DomoLinkBoxCoordinator) -> None:
     await coord.async_request_refresh()
 
 
+async def _do_start_wps(coord: DomoLinkBoxCoordinator) -> None:
+    await coord.driver.async_start_wps()
+
+
 BUTTON_DESCRIPTIONS: tuple[DomoLinkBoxButtonDescription, ...] = (
     DomoLinkBoxButtonDescription(
         key="reboot_box",
@@ -87,6 +91,14 @@ BUTTON_DESCRIPTIONS: tuple[DomoLinkBoxButtonDescription, ...] = (
         entity_category=EntityCategory.CONFIG,
         press_fn=_do_clear_calls,
         exists_fn=lambda s: s.capabilities.supports_clear_calls,
+    ),
+    DomoLinkBoxButtonDescription(
+        key="start_wps",
+        name="Appairage WPS (2 min)",
+        icon="mdi:wifi-sync",
+        entity_category=EntityCategory.CONFIG,
+        press_fn=_do_start_wps,
+        exists_fn=lambda s: s.capabilities.supports_wps,
     ),
 )
 

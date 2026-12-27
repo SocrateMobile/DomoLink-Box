@@ -1063,7 +1063,7 @@ class LiveboxDriver(BaseBoxDriver):
             supports_guest_wifi=bool(guest_st),
             supports_guest_wifi_qr=bool(wifi.guest_ssid and wifi.guest_key),
             supports_led_toggle=False,
-            supports_wps=False,
+            supports_wps=True,
             supports_call_log=isinstance(raw_calls, list),
             supports_temperature=False,
             supports_host_block=True,
@@ -1105,6 +1105,10 @@ class LiveboxDriver(BaseBoxDriver):
             await self._ws_call("NMC.Guest", "set", {"Enable": flag})
         else:
             await self._ws_call("NMC.Wifi", "set", {"Enable": flag, "Status": flag})
+
+    async def async_start_wps(self) -> None:
+        """Trigger a 120s WPS Push-Button pairing window on Livebox."""
+        await self._ws_call("NMC.Wifi", "startPairing", {})
 
     async def async_reboot(self) -> None:
         """Trigger Livebox reboot."""

@@ -158,6 +158,12 @@ class BaseBoxDriver(ABC):
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
         """Enable or disable primary or guest Wi-Fi."""
 
+    async def async_start_wps(self) -> None:
+        """Start a WPS Push-Button (PBC) pairing window (~120s) when supported."""
+        raise BoxUnsupportedActionError(
+            f"WPS pairing is not supported on {self.operator}"
+        )
+
     @abstractmethod
     async def async_reboot(self) -> None:
         """Trigger a router reboot."""

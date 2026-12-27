@@ -746,6 +746,30 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
 
     @websocket_api.websocket_command(
         {
+            vol.Required("type"): f"{DOMAIN}/start_wps",
+            vol.Optional("entry_id"): str,
+        }
+    )
+    @websocket_api.require_admin
+    @websocket_api.async_response
+    async def ws_start_wps(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict[str, Any],
+    ) -> None:
+        coords = _iter_coordinators(hass, msg.get("entry_id"))
+        if not coords:
+            connection.send_error(msg["id"], "not_found", "No configured DomoLink Box entry")
+            return
+        try:
+            await coords[0][1].driver.async_start_wps()
+        except BoxDriverError as err:
+            connection.send_error(msg["id"], "driver_error", str(err))
+            return
+        connection.send_result(msg["id"], {"ok": True, "duration_seconds": 120})
+
+    @websocket_api.websocket_command(
+        {
             vol.Required("type"): f"{DOMAIN}/clear_calls",
             vol.Optional("entry_id"): str,
         }
@@ -1233,6 +1257,7 @@ def _register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_delete_nat_rule)
     websocket_api.async_register_command(hass, ws_delete_static_lease)
     websocket_api.async_register_command(hass, ws_ring_phone)
+    websocket_api.async_register_command(hass, ws_start_wps)
     websocket_api.async_register_command(hass, ws_clear_calls)
     websocket_api.async_register_command(hass, ws_set_mobile_data)
     websocket_api.async_register_command(hass, ws_send_sms)

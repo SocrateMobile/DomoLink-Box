@@ -118,6 +118,7 @@ class FreeboxDriver(BaseBoxDriver):
         # Limit concurrent requests so Freebox Pop/Mini embedded HTTP server never drops sockets
         self._req_sem = asyncio.Semaphore(4)
         self._last_wifi_enabled: bool | None = None
+        self._primary_bssid: str | None = None
 
     def _api_url(self, path: str) -> str:
         clean = path.lstrip("/")
@@ -594,6 +595,10 @@ class FreeboxDriver(BaseBoxDriver):
                 if cfg.get("enabled") or st.get("state") == "active":
                     if not ssid_primary and cfg.get("ssid"):
                         ssid_primary = str(cfg["ssid"])
+                    if not self._primary_bssid:
+                        cand_bssid = str(bss.get("id") or bss.get("bssid") or "").strip()
+                        if cand_bssid:
+                            self._primary_bssid = cand_bssid
                     band_label = ["2.4GHz", "5GHz", "6GHz"][min(idx, 2)]
                     if band_label not in bands:
                         bands.append(band_label)
@@ -1078,7 +1083,7 @@ class FreeboxDriver(BaseBoxDriver):
             supports_guest_wifi=isinstance(custom_keys, list),
             supports_guest_wifi_qr=bool(guest_ssid and guest_key),
             supports_led_toggle=False,
-            supports_wps=False,
+            supports_wps=True,
             supports_call_log=isinstance(call_logs, list),
             supports_temperature=(cpu_temp is not None),
             supports_host_block=isinstance(parental_raw, list),
@@ -1244,6 +1249,33 @@ class FreeboxDriver(BaseBoxDriver):
             ),
             exposed_ports=exposed_ports,
         )
+
+    async def async_start_wps(self) -> None:
+        """Start a 120s WPS Push-Button pairing window on the Freebox primary BSS."""
+        bssid = self._primary_bssid
+        if not bssid:
+            wifi_bss = await self._raw_request("GET", "wifi/bss/")
+            if isinstance(wifi_bss, list):
+                for bss in wifi_bss:
+                    if not isinstance(bss, dict):
+                        continue
+                    cfg = bss.get("config") or {}
+                    st = bss.get("status") or {}
+                    cand = str(bss.get("id") or bss.get("bssid") or "").strip()
+                    if cand and (cfg.get("enabled") or st.get("state") == "active"):
+                        bssid = cand
+                        break
+                if not bssid:
+                    for bss in wifi_bss:
+                        if isinstance(bss, dict):
+                            cand = str(bss.get("id") or bss.get("bssid") or "").strip()
+                            if cand:
+                                bssid = cand
+                                break
+            if bssid:
+                self._primary_bssid = bssid
+        payload: dict[str, Any] = {"bssid": bssid} if bssid else {}
+        await self._raw_request("POST", "wifi/wps/start/", json_body=payload)
 
     async def async_set_wifi(self, enabled: bool, guest: bool = False) -> None:
         """Toggle Freebox Wi-Fi (or create/clear temporary guest custom key)."""

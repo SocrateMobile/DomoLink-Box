@@ -1230,6 +1230,8 @@ class DomoLinkBoxPanel extends HTMLElement {
     this._speedtestStatus = null;
     this._speedtestSamples = [];
     this._speedtestPollTimer = null;
+    this._wpsUntil = 0;
+    this._wpsTimer = null;
   }
 
   _isDarkTheme() {
@@ -1258,6 +1260,10 @@ class DomoLinkBoxPanel extends HTMLElement {
     if (this._pollTimer) {
       clearInterval(this._pollTimer);
       this._pollTimer = null;
+    }
+    if (this._wpsTimer) {
+      clearInterval(this._wpsTimer);
+      this._wpsTimer = null;
     }
     this._stopSpeedtestPolling();
   }
@@ -1360,6 +1366,51 @@ class DomoLinkBoxPanel extends HTMLElement {
     if (this._speedtestPollTimer) {
       clearInterval(this._speedtestPollTimer);
       this._speedtestPollTimer = null;
+    }
+  }
+
+  _wpsRemainingSeconds() {
+    if (!this._wpsUntil) return 0;
+    const rem = Math.ceil((this._wpsUntil - Date.now()) / 1000);
+    return rem > 0 ? rem : 0;
+  }
+
+  async _startWps(entryId) {
+    if (!this._hass || this._busy) return;
+    this._busy = true;
+    this._render();
+    try {
+      const res = await this._hass.callWS({
+        type: "domolink_box/start_wps",
+        entry_id: entryId,
+      });
+      const dur = (res && Number(res.duration_seconds)) || 120;
+      this._wpsUntil = Date.now() + dur * 1000;
+      if (this._wpsTimer) clearInterval(this._wpsTimer);
+      this._wpsTimer = setInterval(() => {
+        const rem = this._wpsRemainingSeconds();
+        const sr = this.shadowRoot;
+        if (sr) {
+          ["btn-start-wps", "btn-wifi-wps"].forEach((id) => {
+            const el = sr.getElementById(id);
+            if (el) {
+              el.textContent = rem > 0 ? `📶 WPS actif (${rem}s)…` : "📶 Appairage WPS (2 min)";
+              el.disabled = rem > 0 || this._busy;
+            }
+          });
+        }
+        if (rem <= 0) {
+          clearInterval(this._wpsTimer);
+          this._wpsTimer = null;
+          this._wpsUntil = 0;
+        }
+      }, 1000);
+      this._notify("Mode WPS activé (2 min) — appuyez sur le bouton WPS de votre appareil");
+    } catch (err) {
+      this._notify(`Erreur WPS : ${(err && err.message) || "commande refusée"}`);
+    } finally {
+      this._busy = false;
+      this._render();
     }
   }
 
@@ -2188,6 +2239,16 @@ class DomoLinkBoxPanel extends HTMLElement {
                 : ""
             }
             ${
+              caps.supports_wps
+                ? (() => {
+                    const rem = this._wpsRemainingSeconds();
+                    return `<button id="btn-start-wps" ${this._busy || rem > 0 ? "disabled" : ""}>${
+                      rem > 0 ? `📶 WPS actif (${rem}s)…` : "📶 Appairage WPS (2 min)"
+                    }</button>`;
+                  })()
+                : ""
+            }
+            ${
               caps.supports_led_toggle
                 ? `<button id="btn-toggle-led" ${this._busy ? "disabled" : ""}>${
                     dev.led_enabled ? "Éteindre LEDs" : "Allumer LEDs"
@@ -2394,10 +2455,26 @@ class DomoLinkBoxPanel extends HTMLElement {
             <div class="kpi-meta">SSID : <strong>${_escapeHtml(wifi.ssid_primary || "—")}</strong></div>
             <div class="kpi-meta">Bandes : ${_escapeHtml((wifi.bands_active || []).join(", ") || "—")}</div>
             ${
-              caps.supports_wifi_toggle
-                ? `<div style="margin-top:14px;"><button class="primary" id="btn-wifi-main">${
-                    wifi.enabled ? "Couper le Wi-Fi" : "Allumer le Wi-Fi"
-                  }</button></div>`
+              caps.supports_wifi_toggle || caps.supports_wps
+                ? `<div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
+                    ${
+                      caps.supports_wifi_toggle
+                        ? `<button class="primary" id="btn-wifi-main">${
+                            wifi.enabled ? "Couper le Wi-Fi" : "Allumer le Wi-Fi"
+                          }</button>`
+                        : ""
+                    }
+                    ${
+                      caps.supports_wps
+                        ? (() => {
+                            const rem = this._wpsRemainingSeconds();
+                            return `<button id="btn-wifi-wps" ${this._busy || rem > 0 ? "disabled" : ""}>${
+                              rem > 0 ? `📶 WPS actif (${rem}s)…` : "📶 Appairage WPS (2 min)"
+                            }</button>`;
+                          })()
+                        : ""
+                    }
+                  </div>`
                 : ""
             }
           </div>
@@ -3837,6 +3914,12 @@ class DomoLinkBoxPanel extends HTMLElement {
     if (btnToggleWifi) btnToggleWifi.onclick = toggleWifi;
     const btnWifiMain = sr.getElementById("btn-wifi-main");
     if (btnWifiMain) btnWifiMain.onclick = toggleWifi;
+
+    const triggerWps = () => this._startWps(box.entry_id);
+    const btnStartWps = sr.getElementById("btn-start-wps");
+    if (btnStartWps) btnStartWps.onclick = triggerWps;
+    const btnWifiWps = sr.getElementById("btn-wifi-wps");
+    if (btnWifiWps) btnWifiWps.onclick = triggerWps;
 
     const btnWifiGuest = sr.getElementById("btn-wifi-guest");
     if (btnWifiGuest) {
