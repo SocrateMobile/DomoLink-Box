@@ -578,7 +578,7 @@ class UniFiDriver(BaseBoxDriver):
                     port_idx=p_idx if p_idx > 0 else None,
                     can_poe_cycle=poe_capable and p_idx > 0,
                     admin_enabled=(op_mode != "off"),
-                    can_toggle=(p_idx > 0 and not is_wan_port and bool(self._gateway_id)),
+                    can_toggle=False,
                 )
             )
 
@@ -600,7 +600,7 @@ class UniFiDriver(BaseBoxDriver):
             supports_exposure_audit=True,
             supports_poe_cycle=any(p.can_poe_cycle for p in physical_ports),
             supports_locate=True,
-            supports_port_control=any(p.can_toggle for p in physical_ports),
+            supports_port_control=False,
         )
 
         return BoxSnapshot(
@@ -638,18 +638,25 @@ class UniFiDriver(BaseBoxDriver):
             json_body={"cmd": "restart", "mac": self._gateway_mac.lower()},
         )
 
-    async def async_reboot_repeater(self, repeater_id: str) -> None:
-        """Reboot a specific UniFi Access Point."""
-        mac = self._rep_id_to_mac.get(repeater_id)
+    async def async_reboot_repeater(self, repeater: Any) -> None:
+        """Reboot a specific UniFi Access Point (accepts WifiRepeater or repeater_id str)."""
+        if isinstance(repeater, str):
+            mac = self._rep_id_to_mac.get(repeater) or (repeater if ":" in repeater else None)
+            rep_label = repeater
+        else:
+            rep_id = str(getattr(repeater, "id", "") or "")
+            rep_mac = str(getattr(repeater, "mac", "") or "")
+            mac = self._rep_id_to_mac.get(rep_id) or (rep_mac if rep_mac else None)
+            rep_label = rep_id or rep_mac
         if not mac:
-            raise BoxUnsupportedActionError(f"Unknown UniFi AP: {repeater_id}")
+            raise BoxUnsupportedActionError(f"Unknown UniFi AP: {rep_label}")
         await self._api_request(
             "POST",
             "cmd/devmgr",
             json_body={"cmd": "restart", "mac": mac.lower()},
         )
 
-    async def async_set_host_block(self, mac: str, blocked: bool) -> None:
+    async def async_set_host_blocked(self, mac: str, blocked: bool) -> None:
         """Block or unblock a client MAC on the UniFi network."""
         cmd = "block-sta" if blocked else "unblock-sta"
         await self._api_request(
@@ -692,27 +699,3 @@ class UniFiDriver(BaseBoxDriver):
                 "mac": target_mac,
             },
         )
-
-    async def async_set_port_enabled(self, port_id: str, enabled: bool) -> None:
-        """Administratively enable or disable a LAN RJ45/SFP+ port on the UniFi gateway."""
-        if not self._gateway_id:
-            raise BoxUnsupportedActionError("UniFi gateway device ID not known yet")
-        digits = "".join(ch for ch in str(port_id or "") if ch.isdigit())
-        if not digits:
-            raise BoxDriverError(f"Invalid UniFi port_id: {port_id}")
-        p_idx = int(digits)
-        overrides = [dict(po) for po in self._gateway_port_overrides]
-        matched = False
-        for po in overrides:
-            if safe_int(po.get("port_idx"), 0) == p_idx:
-                po["op_mode"] = "switch" if enabled else "off"
-                matched = True
-                break
-        if not matched:
-            overrides.append({"port_idx": p_idx, "op_mode": "switch" if enabled else "off"})
-        await self._api_request(
-            "PUT",
-            f"rest/device/{self._gateway_id}",
-            json_body={"port_overrides": overrides},
-        )
-        self._gateway_port_overrides = overrides

@@ -87,7 +87,17 @@ def test_freebox_optical_sfp_nat_dhcp_and_block() -> None:
         if url.endswith("/parental/filter/"):
             return FakeHttpResponse(
                 200,
-                {"success": True, "result": [{"id": 9, "macs": ["AA:BB:CC:DD:EE:FF"], "filter_state": "denied"}]},
+                {
+                    "success": True,
+                    "result": [
+                        {
+                            "id": 9,
+                            "macs": ["AA:BB:CC:DD:EE:FF"],
+                            "desc": "DomoLink Block AA:BB:CC:DD:EE:FF",
+                            "filter_state": "denied",
+                        }
+                    ],
+                },
             )
         if url.endswith("/lan/browser/pub/"):
             return FakeHttpResponse(

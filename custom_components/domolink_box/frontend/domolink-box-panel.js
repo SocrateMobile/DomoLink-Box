@@ -3878,6 +3878,43 @@ class DomoLinkBoxPanel extends HTMLElement {
       }
 
       ${
+        this._uptimeModal
+          ? (() => {
+              const up = box.uptime_summary || {};
+              const outs = Array.isArray(box.outages) ? box.outages : [];
+              return `<div class="modal-bg" id="uptime-modal-bg">
+                <div class="modal" style="max-width:620px;width:92vw;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+                    <h2 style="margin:0">Journal des coupures WAN</h2>
+                    <button id="btn-close-uptime-modal">✕ Fermer</button>
+                  </div>
+                  <div class="sub" style="margin-bottom:12px;font-size:13px;">
+                    Disponibilité — 24h : <strong>${up.uptime_24h_pct ?? 100}%</strong> · 7j : <strong>${up.uptime_7d_pct ?? 100}%</strong> · 30j : <strong>${up.uptime_30d_pct ?? 100}%</strong>
+                  </div>
+                  ${
+                    outs.length === 0
+                      ? `<p class="sub" style="font-size:13px;padding:12px 0;">Aucune coupure WAN enregistrée.</p>`
+                      : `<div style="max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:8px;">
+                          ${outs
+                            .slice()
+                            .reverse()
+                            .slice(0, 40)
+                            .map(
+                              (o) => `<div style="padding:8px 10px;border-radius:8px;border:1px solid var(--dl-border);font-size:12px;display:flex;justify-content:space-between;gap:10px;">
+                                <span>${_escapeHtml(String(o.start_iso || o.start || "").replace("T", " ").slice(0, 19))}</span>
+                                <strong>${o.duration_s != null ? `${Math.round(o.duration_s)} s` : "En cours"}</strong>
+                              </div>`
+                            )
+                            .join("")}
+                        </div>`
+                  }
+                </div>
+              </div>`;
+            })()
+          : ""
+      }
+
+      ${
         this._showRebootConfirm
           ? `<div class="modal-bg">
               <div class="modal">
@@ -3922,6 +3959,12 @@ class DomoLinkBoxPanel extends HTMLElement {
     const btnHeaderUpdate = sr.getElementById("btn-header-update");
     if (btnHeaderUpdate) {
       btnHeaderUpdate.onclick = () => {
+        const dev = box.device || {};
+        const boxFwUpdate = Boolean(dev.firmware_update_available);
+        const repUpd = (box.repeaters || []).filter((r) => r.firmware_update_available).length;
+        const plUpd = (box.tv_players || []).filter((p) => p.firmware_update_available).length;
+        const equipUpdatesCount = repUpd + plUpd;
+        const integUpdate = this._integrationUpdate;
         if (equipUpdatesCount > 0 && !boxFwUpdate) {
           this._activeTab = "equipments";
           this._render();
@@ -3956,6 +3999,22 @@ class DomoLinkBoxPanel extends HTMLElement {
       btnOpenUptime.onclick = () => {
         this._uptimeModal = true;
         this._render();
+      };
+    }
+    const btnCloseUptime = sr.getElementById("btn-close-uptime-modal");
+    if (btnCloseUptime) {
+      btnCloseUptime.onclick = () => {
+        this._uptimeModal = false;
+        this._render();
+      };
+    }
+    const uptimeBg = sr.getElementById("uptime-modal-bg");
+    if (uptimeBg) {
+      uptimeBg.onclick = (ev) => {
+        if (ev.target === uptimeBg) {
+          this._uptimeModal = false;
+          this._render();
+        }
       };
     }
 
@@ -4855,14 +4914,14 @@ class DomoLinkBoxPanel extends HTMLElement {
         const phone = phoneEl ? phoneEl.value.trim() : "";
         const message = bodyEl ? bodyEl.value.trim() : "";
         if (!phone || !message) {
-          this._showToast("Veuillez saisir un numéro et un message", true);
+          this._notify("Veuillez saisir un numéro et un message");
           return;
         }
         this._callAdminWs(
           {
             type: "domolink_box/send_sms",
             entry_id: box.entry_id,
-            phone,
+            phone_number: phone,
             message,
           },
           "SMS envoyé"
@@ -5026,7 +5085,7 @@ class DomoLinkBoxPanel extends HTMLElement {
         const lanIp = (sr.getElementById("nat-lan-ip") || {}).value || "";
         const lanPort = parseInt((sr.getElementById("nat-lan-port") || {}).value || "0", 10);
         if (!wanPort || !lanIp || !lanPort) {
-          this._showToast("Veuillez remplir port WAN, IP LAN et port LAN");
+          this._notify("Veuillez remplir port WAN, IP LAN et port LAN");
           return;
         }
         this._showNatForm = false;
@@ -5179,7 +5238,7 @@ class DomoLinkBoxPanel extends HTMLElement {
     if (selTagFilter) {
       selTagFilter.onchange = () => {
         this._hostTagFilter = selTagFilter.value || "";
-        this._renderHostsAndAutocomplete(box);
+        this._render();
       };
     }
     sr.querySelectorAll(".th-sort").forEach((th) => {

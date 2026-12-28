@@ -3,7 +3,7 @@ from __future__ import annotations
 
 DOMAIN = "domolink_box"
 NAME = "DomoLink Box"
-VERSION = "4.8.0"
+VERSION = "4.8.1"
 
 PLATFORMS: list[str] = [
     "sensor",
@@ -236,6 +236,10 @@ EVENT_SHIELD_STATE = f"{DOMAIN}_shield_state"
 # Diagnostics Redaction Keys
 TO_REDACT: set[str] = {
     "password",
+    "username",
+    "hostname",
+    "previous_ipv4",
+    "content",
     "app_token",
     "session_token",
     "token",

@@ -1115,11 +1115,6 @@ class LiveboxDriver(BaseBoxDriver):
         """Toggle Livebox 6/7/S front screen / LEDs."""
         try:
             await self._ws_call(
-                "Screen",
-                "setShowWifiPassword",
-                {"Enable": bool(enabled)},
-            )
-            await self._ws_call(
                 "NMC.LED",
                 "set",
                 {"State": "On" if enabled else "Off"},

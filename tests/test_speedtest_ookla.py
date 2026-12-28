@@ -263,14 +263,15 @@ def test_coordinator_lock_history_and_ws_commands() -> None:
     session = FakeClientSession(handler)
     coord = _make_coord(session, operator="freebox")
 
-    # 1. Server cache & refresh
-    servers1 = asyncio.run(coord.async_get_speedtest_servers())
-    assert len(servers1) == 1
-    assert servers1[0].id == "42"
-    calls_before = len(session.calls)
-    servers2 = asyncio.run(coord.async_get_speedtest_servers(refresh=False))
-    assert len(servers2) == 1
-    assert len(session.calls) == calls_before  # served from cache
+    # 1. Server cache & refresh (using verified HA clientsession)
+    with patch("custom_components.domolink_box.coordinator.async_get_clientsession", return_value=session):
+        servers1 = asyncio.run(coord.async_get_speedtest_servers())
+        assert len(servers1) == 1
+        assert servers1[0].id == "42"
+        calls_before = len(session.calls)
+        servers2 = asyncio.run(coord.async_get_speedtest_servers(refresh=False))
+        assert len(servers2) == 1
+        assert len(session.calls) == calls_before  # served from cache
 
     # 2. History cap at 15 & lock serialization
     active_runs = 0

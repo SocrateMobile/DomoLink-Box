@@ -20,7 +20,7 @@ _DIRECTION_LABELS: dict[str, str] = {
 }
 
 
-def _call_to_event(call: CallEntry) -> CalendarEvent | None:
+def _call_to_event(call: CallEntry, *, redact_pii: bool = False) -> CalendarEvent | None:
     """Convert a normalized CallEntry into a Home Assistant CalendarEvent."""
     try:
         start = datetime.fromisoformat(call.timestamp_iso)
@@ -31,12 +31,17 @@ def _call_to_event(call: CallEntry) -> CalendarEvent | None:
     duration_sec = max(60, int(call.duration_seconds or 0))
     end = start + timedelta(seconds=duration_sec)
     label = _DIRECTION_LABELS.get(call.direction, call.direction)
-    caller = call.contact_name or call.number or "Inconnu"
-    summary = f"{label} : {caller}"
-    description = (
-        f"Direction: {call.direction} | Numéro: {call.number or 'N/A'} | "
-        f"Durée: {call.duration_seconds}s"
-    )
+    if redact_pii:
+        # HA exposes CalendarEntity.event in state attributes (visible to all users & recorder)
+        summary = label
+        description = f"Direction: {call.direction} | Durée: {call.duration_seconds}s"
+    else:
+        caller = call.contact_name or call.number or "Inconnu"
+        summary = f"{label} : {caller}"
+        description = (
+            f"Direction: {call.direction} | Numéro: {call.number or 'N/A'} | "
+            f"Durée: {call.duration_seconds}s"
+        )
     return CalendarEvent(
         start=start,
         end=end,
@@ -61,11 +66,11 @@ class DomoLinkBoxCallCalendar(
 
     @property
     def event(self) -> CalendarEvent | None:
-        """Return the latest call event if available."""
+        """Return the latest call event without PII (safe for HA state attributes & recorder)."""
         snap = self.coordinator.data
         if snap is None or not snap.calls:
             return None
-        events = [ev for c in snap.calls if (ev := _call_to_event(c)) is not None]
+        events = [ev for c in snap.calls if (ev := _call_to_event(c, redact_pii=True)) is not None]
         if not events:
             return None
         return max(events, key=lambda e: e.start)

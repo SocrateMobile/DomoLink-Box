@@ -184,21 +184,27 @@ def test_weekday_hw_scheduler_and_unifi_port_control() -> None:
     assert is_rule_in_quiet_window(rule, datetime(2026, 12, 31, 2, 0)) is False
 
     async def _run() -> None:
+        import pytest
+        from custom_components.domolink_box.drivers.base import BoxUnsupportedActionError
+        from custom_components.domolink_box.models import WifiRepeater
+
         uni = UniFiDriver(MagicMock(), host="192.168.1.1", password="secret")
         uni._gateway_id = "gw_abc123"
-        uni._gateway_port_overrides = [{"port_idx": 1, "op_mode": "switch"}]
+        uni._rep_id_to_mac["ap_1"] = "aa:bb:cc:dd:ee:01"
         uni._api_request = AsyncMock(return_value={})  # type: ignore[method-assign]
 
-        await uni.async_set_port_enabled("port_3", False)
+        # Port toggle intentionally disabled on UniFi until op_mode="off" is verified on real hardware
+        with pytest.raises(BoxUnsupportedActionError):
+            await uni.async_set_port_enabled("port_3", False)
+
+        # UniFi host block & AP reboot match BaseBoxDriver signatures
+        await uni.async_set_host_blocked("AA:BB:CC:DD:EE:FF", True)
         uni._api_request.assert_awaited_with(
-            "PUT",
-            "rest/device/gw_abc123",
-            json_body={
-                "port_overrides": [
-                    {"port_idx": 1, "op_mode": "switch"},
-                    {"port_idx": 3, "op_mode": "off"},
-                ]
-            },
+            "POST", "cmd/stamgr", json_body={"cmd": "block-sta", "mac": "aa:bb:cc:dd:ee:ff"}
+        )
+        await uni.async_reboot_repeater(WifiRepeater(id="ap_1", name="U6+", mac="aa:bb:cc:dd:ee:01"))
+        uni._api_request.assert_awaited_with(
+            "POST", "cmd/devmgr", json_body={"cmd": "restart", "mac": "aa:bb:cc:dd:ee:01"}
         )
 
         # Store save & delete hw_schedule

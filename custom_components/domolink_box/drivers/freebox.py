@@ -119,6 +119,7 @@ class FreeboxDriver(BaseBoxDriver):
         self._req_sem = asyncio.Semaphore(4)
         self._last_wifi_enabled: bool | None = None
         self._primary_bssid: str | None = None
+        self._domolink_guest_key_ids: set[int] = set()
 
     def _api_url(self, path: str) -> str:
         clean = path.lstrip("/")
@@ -1370,7 +1371,7 @@ class FreeboxDriver(BaseBoxDriver):
             return
 
         if enabled:
-            await self._raw_request(
+            res = await self._raw_request(
                 "POST",
                 "wifi/custom_key/",
                 json_body={
@@ -1382,12 +1383,25 @@ class FreeboxDriver(BaseBoxDriver):
                     },
                 },
             )
+            if isinstance(res, dict) and res.get("id") is not None:
+                try:
+                    self._domolink_guest_key_ids.add(int(res["id"]))
+                except (TypeError, ValueError):
+                    pass
         else:
             existing = await self._optional_get("wifi/custom_key/")
             if isinstance(existing, list):
                 for ck in existing:
-                    if isinstance(ck, dict) and ck.get("id") is not None:
-                        await self._raw_request("DELETE", f"wifi/custom_key/{ck['id']}")
+                    if not isinstance(ck, dict) or ck.get("id") is None:
+                        continue
+                    try:
+                        kid = int(ck["id"])
+                    except (TypeError, ValueError):
+                        continue
+                    desc = str(ck.get("description") or "").strip()
+                    if kid in self._domolink_guest_key_ids or desc.startswith("DomoLink"):
+                        await self._raw_request("DELETE", f"wifi/custom_key/{kid}")
+                        self._domolink_guest_key_ids.discard(kid)
 
     async def async_reboot(self) -> None:
         """Reboot the Freebox Server."""
@@ -1444,15 +1458,17 @@ class FreeboxDriver(BaseBoxDriver):
         await async_send_wol(mac)
 
     async def async_set_host_blocked(self, mac: str, blocked: bool) -> None:
-        """Create/update a Freebox parental filter rule for a MAC address."""
+        """Create/update a DomoLink-owned single-MAC Freebox parental filter rule."""
         mac_up = mac.strip().upper()
         existing = await self._optional_get("parental/filter/")
         if isinstance(existing, list):
             for pf in existing:
-                if not isinstance(pf, dict):
+                if not isinstance(pf, dict) or pf.get("id") is None:
                     continue
                 macs = [str(m).upper() for m in (pf.get("macs") or [])]
-                if mac_up in macs and pf.get("id") is not None:
+                desc = str(pf.get("desc") or "").strip()
+                # Only touch a single-MAC filter created by DomoLink so user multi-device filters are never altered
+                if len(macs) == 1 and macs[0] == mac_up and desc.startswith("DomoLink"):
                     mode = "denied" if blocked else "allowed"
                     await self._raw_request(
                         "PUT",

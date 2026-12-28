@@ -303,8 +303,9 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
             if self.data and self.data.cellular and self.data.cellular.operator_name
             else self.operator
         )
+        public_session = async_get_clientsession(self.hass)
         servers = await async_fetch_ookla_servers(
-            self.driver._session, operator=speedtest_operator
+            public_session, operator=speedtest_operator
         )
         self.speedtest_servers = servers
         self._speedtest_servers_fetched_at = time.monotonic()
@@ -369,8 +370,9 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
                     if self.data and self.data.cellular and self.data.cellular.operator_name
                     else self.operator
                 )
+                public_session = async_get_clientsession(self.hass)
                 res = await async_run_ookla_speedtest(
-                    self.driver._session,
+                    public_session,
                     server=selected,
                     operator=speedtest_operator,
                     progress_cb=_on_progress,
@@ -1372,17 +1374,29 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         cur_snap = self.store.get_shield_snapshot()
         rule_ids = [str(rid) for rid in (cur_snap.get("rule_ids") or [])]
         reenabled_ids: list[str] = []
+        failed_ids: list[str] = []
         for rid in rule_ids:
             try:
                 await self.driver.async_set_nat_rule_enabled(rid, True)
                 reenabled_ids.append(rid)
             except Exception as err:
                 _LOGGER.warning("Shield failed to re-enable NAT rule %s: %s", rid, err)
+                failed_ids.append(rid)
 
+        still_locked = bool(failed_ids)
         await self.store.async_set_shield_snapshot(
-            {"locked": False, "rule_ids": [], "reason": reason, "until": None}
+            {
+                "locked": still_locked,
+                "rule_ids": failed_ids,
+                "reason": cur_snap.get("reason") if still_locked else reason,
+                "until": cur_snap.get("until") if still_locked else None,
+            }
         )
-        self._fire_shield_event(locked=False, reason=reason, rule_ids=reenabled_ids)
+        self._fire_shield_event(
+            locked=still_locked,
+            reason=reason,
+            rule_ids=failed_ids if still_locked else reenabled_ids,
+        )
         await self.async_request_refresh()
         return reenabled_ids
 

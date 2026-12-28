@@ -1,6 +1,8 @@
 # DomoLink Box — Intégration Unifiée Box Opérateurs (Home Assistant)
 
-Intégration **100 % locale (`local_polling`, zéro Cloud)** unifiant la supervision et le pilotage des **4 grandes box Internet françaises** dans Home Assistant :
+Intégration **100 % locale (`local_polling`)** pour la supervision et le pilotage des **box Internet & routeurs** dans Home Assistant (aucun compte Cloud opérateur requis).
+
+> **Note sur les sondes Internet optionnelles** : la supervision et le pilotage de votre box/routeur fonctionnent entièrement sur votre réseau local. Les outils réseau optionnels (Speedtest via Ookla / Cloudflare, sondes Ping / DNS publiques et vérification de mises à jour GitHub) contactent des serveurs publics sur Internet avec vérification TLS/SSL active.
 
 - **Freebox** (Pop, Delta, Ultra, Révolution, Mini 4K — API locale Freebox OS)
 - **Orange Livebox** (Livebox 4, 5, 6, 7 — API locale JSON-RPC SoftAtHome `/ws`)

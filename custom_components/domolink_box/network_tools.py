@@ -71,7 +71,6 @@ async def async_run_wan_probe(session: aiohttp.ClientSession) -> SpeedTestResult
         t0 = time.monotonic()
         async with session.get(
             "https://www.cloudflare.com/cdn-cgi/trace",
-            ssl=False,
             timeout=aiohttp.ClientTimeout(total=5),
         ) as resp:
             await resp.read()
@@ -84,7 +83,6 @@ async def async_run_wan_probe(session: aiohttp.ClientSession) -> SpeedTestResult
         t1 = time.monotonic()
         async with session.get(
             target,
-            ssl=False,
             timeout=aiohttp.ClientTimeout(total=8),
         ) as resp:
             payload = await resp.read()
@@ -224,7 +222,6 @@ async def _http_latency_probe_ms(
         async with session.get(
             url,
             headers=_DEFAULT_HEADERS,
-            ssl=False,
             timeout=aiohttp.ClientTimeout(total=timeout),
         ) as resp:
             await _read_response_len(resp, time.monotonic() + timeout)
@@ -288,7 +285,6 @@ async def async_fetch_ookla_servers(
         async with session.get(
             OOKLA_SERVERS_URL,
             headers=_DEFAULT_HEADERS,
-            ssl=False,
             timeout=aiohttp.ClientTimeout(total=6),
         ) as resp:
             if resp.status >= 400:
@@ -415,7 +411,6 @@ async def _run_multistream_download(
                 async with session.get(
                     url,
                     headers=_DEFAULT_HEADERS,
-                    ssl=False,
                     timeout=aiohttp.ClientTimeout(total=max(3.0, duration_s + 2.0)),
                 ) as resp:
                     if resp.status < 400:
@@ -484,7 +479,6 @@ async def _run_multistream_upload(
                     url,
                     data=payload,
                     headers=_DEFAULT_HEADERS,
-                    ssl=False,
                     timeout=aiohttp.ClientTimeout(total=max(3.0, duration_s + 2.0)),
                 ) as resp:
                     await _read_response_len(resp, deadline)
@@ -622,7 +616,8 @@ async def async_diag_ping(target: str, count: int = 4) -> dict[str, Any]:
     """Run an ICMP ping diagnostic against a validated IP or hostname."""
     clean = _validate_diag_target(target)
     cnt = max(1, min(10, int(count)))
-    ping_bin = shutil.which("ping")
+    loop = asyncio.get_running_loop()
+    ping_bin = await loop.run_in_executor(None, shutil.which, "ping")
     if not ping_bin:
         return {
             "ok": False,
@@ -761,7 +756,8 @@ async def async_diag_traceroute(target: str, max_hops: int = 12) -> dict[str, An
     """Run traceroute against a validated target with graceful fallback if unavailable."""
     clean = _validate_diag_target(target)
     hops_limit = max(1, min(30, int(max_hops)))
-    tr_bin = shutil.which("traceroute")
+    loop = asyncio.get_running_loop()
+    tr_bin = await loop.run_in_executor(None, shutil.which, "traceroute")
     if not tr_bin:
         return {
             "ok": False,

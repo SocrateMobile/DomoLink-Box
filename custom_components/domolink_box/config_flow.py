@@ -672,7 +672,11 @@ class DomoLinkBoxOptionsFlow(config_entries.OptionsFlow):
             vol.Optional(CONF_ENABLE_FIRMWARE_UPDATE_CHECK, default=current_fw_check): bool,
         }
         if is_freebox:
-            fields[vol.Optional(CONF_FREEBOX_REMOTE_CODE, default=current_remote_code)] = str
+            fields[vol.Optional(CONF_FREEBOX_REMOTE_CODE, default=current_remote_code)] = (
+                selector.TextSelector(
+                    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+                )
+            )
 
         schema = vol.Schema(fields)
         return self.async_show_form(step_id="init", data_schema=schema)

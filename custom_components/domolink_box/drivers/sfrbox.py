@@ -1030,7 +1030,7 @@ class SfrBoxDriver(BaseBoxDriver):
                 physical_ports.append(
                     PhysicalPort(
                         id="phone",
-                        name=f"Téléphone ({ph_num})" if ph_num else "Téléphone",
+                        name="Téléphone",
                         port_type="phone",
                         link_up=ph_up,
                     )

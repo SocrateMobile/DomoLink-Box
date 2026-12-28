@@ -114,7 +114,18 @@ def test_freebox_fixes_src_ip_forced_mode_embedded_partitions_and_zero_clients()
         if url.endswith("/parental/filter/"):
             return FakeHttpResponse(
                 200,
-                {"success": True, "result": [{"id": 5, "macs": ["AA:AA:AA:AA:AA:AA"], "forced": True, "forced_mode": "denied"}]},
+                {
+                    "success": True,
+                    "result": [
+                        {
+                            "id": 5,
+                            "macs": ["AA:AA:AA:AA:AA:AA"],
+                            "desc": "DomoLink Block AA:AA:AA:AA:AA:AA",
+                            "forced": True,
+                            "forced_mode": "denied",
+                        }
+                    ],
+                },
             )
         return FakeHttpResponse(200, {"success": True, "result": []})
 
