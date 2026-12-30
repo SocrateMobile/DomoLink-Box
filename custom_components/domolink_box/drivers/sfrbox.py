@@ -119,6 +119,9 @@ class SfrBoxDriver(BaseBoxDriver):
         self._prev_bytes_down: int | None = None
         self._prev_bytes_up: int | None = None
         self._prev_rate_ts: float | None = None
+        self._upnp_probed: bool = False
+        self._upnp_control_url: str | None = None
+        self._upnp_service_type: str = "urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1"
 
     def _capture_cookies(self, resp: Any) -> None:
         """Capture Set-Cookie session tokens returned by SFR HTTPD for /gwapi/ reuse."""
@@ -477,6 +480,98 @@ class SfrBoxDriver(BaseBoxDriver):
         data = payload.get("data")
         return data if isinstance(data, (dict, list)) else None
 
+    async def _discover_upnp_wan_control(self) -> str | None:
+        """Discover local UPnP/IGD WANCommonInterfaceConfig controlURL on SFR NB6VAC/Box (LAN only)."""
+        if self._upnp_probed:
+            return self._upnp_control_url
+        self._upnp_probed = True
+
+        # Probe common SFR NB6VAC/NB6V/Box8 UPnP root description endpoints on self.host
+        candidates = (
+            f"http://{self.host}:49152/rootDesc.xml",
+            f"http://{self.host}:49152/gatedesc.xml",
+            f"http://{self.host}:5000/rootDesc.xml",
+            f"http://{self.host}:49000/igddesc.xml",
+            f"http://{self.host}:1900/igd.xml",
+            f"http://{self.host}:49153/rootDesc.xml",
+        )
+        for desc_url in candidates:
+            try:
+                async with self._session.get(
+                    desc_url,
+                    timeout=aiohttp.ClientTimeout(total=1.5),
+                ) as resp:
+                    if resp.status != 200:
+                        continue
+                    xml_txt = await resp.text()
+            except Exception:
+                continue
+            if "WANCommonInterfaceConfig" not in xml_txt:
+                continue
+            try:
+                root = ET.fromstring(xml_txt)
+                for svc in root.iter():
+                    if not svc.tag.endswith("service"):
+                        continue
+                    st = ""
+                    ctrl = ""
+                    for child in svc:
+                        if child.tag.endswith("serviceType") and child.text:
+                            st = child.text.strip()
+                        elif child.tag.endswith("controlURL") and child.text:
+                            ctrl = child.text.strip()
+                    if "WANCommonInterfaceConfig" in st and ctrl:
+                        from urllib.parse import urljoin
+
+                        self._upnp_service_type = st
+                        self._upnp_control_url = urljoin(desc_url, ctrl)
+                        return self._upnp_control_url
+            except ET.ParseError:
+                continue
+        return None
+
+    async def _fetch_upnp_bytes(self) -> tuple[int | None, int | None]:
+        """Fetch cumulative WAN RX/TX bytes via local UPnP/IGD SOAP (for SFR NB6VAC FTTH)."""
+        ctrl_url = await self._discover_upnp_wan_control()
+        if not ctrl_url:
+            return None, None
+
+        async def _soap_counter(action: str, tag_name: str) -> int | None:
+            body = (
+                '<?xml version="1.0"?>'
+                '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+                's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">'
+                f'<s:Body><u:{action} xmlns:u="{self._upnp_service_type}"/></s:Body>'
+                "</s:Envelope>"
+            )
+            headers = {
+                "Content-Type": 'text/xml; charset="utf-8"',
+                "SOAPAction": f'"{self._upnp_service_type}#{action}"',
+            }
+            try:
+                async with self._session.post(
+                    ctrl_url,
+                    data=body,
+                    headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=2.0),
+                ) as resp:
+                    if resp.status != 200:
+                        return None
+                    txt = await resp.text()
+                root = ET.fromstring(txt)
+                for el in root.iter():
+                    if el.tag.endswith(tag_name) and el.text:
+                        return safe_int(el.text.strip(), -1)
+            except Exception:
+                return None
+            return None
+
+        rx, tx = await asyncio.gather(
+            _soap_counter("GetTotalBytesReceived", "NewTotalBytesReceived"),
+            _soap_counter("GetTotalBytesSent", "NewTotalBytesSent"),
+        )
+        return (rx if rx is not None and rx >= 0 else None), (tx if tx is not None and tx >= 0 else None)
+
     async def _probe_sfr_stb(self, ip: str) -> bool:
         """Probe SFR STB7/STB8 WebSocket on port 7682 (2s timeout)."""
         try:
@@ -503,7 +598,7 @@ class SfrBoxDriver(BaseBoxDriver):
         ]
         if self._use_gwapi_only:
             sys_root, wan_root, ftth_root, dsl_root, lan_info_root = await asyncio.gather(*xml_tasks)
-            wlan_root = lan_root = voip_root = nat_root = ddns_root = None
+            wlan_root = wlan5_root = wlan_guest_root = lan_root = voip_root = nat_root = ddns_root = None
         else:
             (
                 sys_root,
@@ -512,6 +607,8 @@ class SfrBoxDriver(BaseBoxDriver):
                 dsl_root,
                 lan_info_root,
                 wlan_root,
+                wlan5_root,
+                wlan_guest_root,
                 lan_root,
                 voip_root,
                 nat_root,
@@ -519,6 +616,8 @@ class SfrBoxDriver(BaseBoxDriver):
             ) = await asyncio.gather(
                 *xml_tasks,
                 self._optional_xml("wlan.getInfo", require_auth=need_auth),
+                self._optional_xml("wlan.getWl5Info", require_auth=need_auth),
+                self._optional_xml("wlan.getGuestInfo", require_auth=need_auth),
                 self._optional_xml("lan.getHostsList", require_auth=need_auth),
                 self._optional_xml("voip.getCallhistoryList", require_auth=need_auth),
                 self._optional_xml("nat.getRules", require_auth=need_auth),
@@ -611,6 +710,12 @@ class SfrBoxDriver(BaseBoxDriver):
         )
         bytes_down_total = safe_int(raw_rx_bytes) if raw_rx_bytes is not None else None
         bytes_up_total = safe_int(raw_tx_bytes) if raw_tx_bytes is not None else None
+        # Fallback for SFR NB6VAC Fibre (FXC): XML api/1.0 has no FTTH rate counters -> query local UPnP/IGD
+        if down_kbps <= 0.0 and up_kbps <= 0.0 and bytes_down_total is None and bytes_up_total is None:
+            upnp_rx, upnp_tx = await self._fetch_upnp_bytes()
+            if upnp_rx is not None and upnp_tx is not None:
+                bytes_down_total = upnp_rx
+                bytes_up_total = upnp_tx
         now_ts = time.monotonic()
         if (
             (down_kbps <= 0.0 or up_kbps <= 0.0)
@@ -658,6 +763,10 @@ class SfrBoxDriver(BaseBoxDriver):
         wifi_on = False
         primary_ssid: str | None = None
         bands_active: list[str] = []
+        wifi_radios_xml: list[WifiRadioInfo] = []
+        guest_enabled = False
+        guest_ssid: str | None = None
+        guest_password: str | None = None
         if wlan_root is not None:
             w_el = wlan_root.find("wlan")
             if w_el is None:
@@ -666,9 +775,11 @@ class SfrBoxDriver(BaseBoxDriver):
                 active_val = str(w_el.attrib.get("active") or w_el.attrib.get("enable") or "").lower()
                 wifi_on = active_val in ("on", "1", "true", "up")
                 primary_ssid = str(w_el.attrib.get("ssid") or "") or None
+                ch_24 = safe_int(w_el.attrib.get("channel"), 0) or None
                 for tag, band_lbl in (
                     ("wl0", "2.4GHz"),
                     ("wl24", "2.4GHz"),
+                    ("wl1", "5GHz"),
                     ("wl5", "5GHz"),
                     ("wl6", "6GHz"),
                     ("ssid", "2.4GHz"),
@@ -680,14 +791,46 @@ class SfrBoxDriver(BaseBoxDriver):
                         sub_en = str(sub.attrib.get("active") or sub.attrib.get("enable") or "on").lower()
                         if sub_en in ("on", "1", "true", "up") and band_lbl not in bands_active:
                             bands_active.append(band_lbl)
+                        sub_ch = safe_int(sub.attrib.get("channel"), 0) or (ch_24 if band_lbl == "2.4GHz" else None)
+                        if not any(r.band == band_lbl for r in wifi_radios_xml) and (sub_en in ("on", "1", "true", "up")):
+                            wifi_radios_xml.append(
+                                WifiRadioInfo(
+                                    band=band_lbl,
+                                    channel=sub_ch,
+                                )
+                            )
                 if wifi_on and not bands_active:
                     bands_active = ["2.4GHz", "5GHz"]
+
+        # NB6VAC 5 GHz radio (wlan.getWl5Info)
+        if wlan5_root is not None:
+            w5_el = wlan5_root.find("wlan") or wlan5_root.find("wl5") or wlan5_root.find("wl1")
+            if w5_el is not None:
+                w5_en = str(w5_el.attrib.get("active") or w5_el.attrib.get("enable") or "").lower() in ("on", "1", "true", "up")
+                w5_ch = safe_int(w5_el.attrib.get("channel"), 0) or None
+                if w5_en:
+                    wifi_on = True
+                    if "5GHz" not in bands_active:
+                        bands_active.append("5GHz")
+                if w5_en and not any(r.band == "5GHz" for r in wifi_radios_xml):
+                    wifi_radios_xml.append(WifiRadioInfo(band="5GHz", channel=w5_ch))
+
+        # NB6VAC Guest Wi-Fi (wlan.getGuestInfo)
+        if wlan_guest_root is not None:
+            g_el = wlan_guest_root.find("wlan") or wlan_guest_root.find("guest") or wlan_guest_root.find("wl_guest")
+            if g_el is not None:
+                guest_enabled = str(g_el.attrib.get("active") or g_el.attrib.get("enable") or "").lower() in ("on", "1", "true", "up")
+                guest_ssid = str(g_el.attrib.get("ssid") or "").strip() or None
+                guest_password = str(g_el.attrib.get("wpakey") or g_el.attrib.get("key") or "").strip() or None
 
         wifi = WifiStatus(
             enabled=wifi_on,
             bands_active=bands_active if wifi_on else [],
             ssid_primary=primary_ssid,
-            guest_enabled=False,
+            guest_enabled=guest_enabled,
+            guest_ssid=guest_ssid,
+            guest_key=guest_password,
+            radios=wifi_radios_xml,
         )
 
         hosts: list[LanHost] = []
