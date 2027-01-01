@@ -622,7 +622,7 @@ function _renderUptimeBar48h(wanUptime, wanConnected) {
     <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--dl-border);">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--dl-muted);margin-bottom:6px;">
         <span>24h: <strong style="color:var(--dl-text-strong);">${_escapeHtml(pct24)}</strong> • 7j: <strong style="color:var(--dl-text-strong);">${_escapeHtml(pct7d)}</strong> • 30j: <strong style="color:var(--dl-text-strong);">${_escapeHtml(pct30d)}</strong></span>
-        <button id="btn-open-uptime-modal" class="mini-btn" title="Voir le journal des coupures et événements WAN">📋 Journal</button>
+        <button id="btn-open-uptime-modal-bar" data-open-uptime-modal="1" class="mini-btn" title="Voir le journal des coupures et événements WAN">📋 Journal</button>
       </div>
       <div class="uptime-bar-48" aria-label="Disponibilité 48h">${barsHtml}</div>
     </div>
@@ -2222,7 +2222,7 @@ class DomoLinkBoxPanel extends HTMLElement {
             ${_renderUptimeBar48h(box.wan_uptime, wan.connected)}
             ${
               box.wan_uptime && Array.isArray(box.wan_uptime.recent_events) && box.wan_uptime.recent_events.length > 0
-                ? `<div style="margin-top:8px;"><button id="btn-open-uptime-modal" style="padding:4px 10px;font-size:11px;">📋 Journal coupures (${box.wan_uptime.recent_events.length})</button></div>`
+                ? `<div style="margin-top:8px;"><button id="btn-open-uptime-modal-list" data-open-uptime-modal="1" style="padding:4px 10px;font-size:11px;">📋 Journal coupures (${box.wan_uptime.recent_events.length})</button></div>`
                 : ""
             }
           </div>
@@ -3880,8 +3880,11 @@ class DomoLinkBoxPanel extends HTMLElement {
       ${
         this._uptimeModal
           ? (() => {
-              const up = box.uptime_summary || {};
-              const outs = Array.isArray(box.outages) ? box.outages : [];
+              const up = box.wan_uptime || {};
+              const outs = Array.isArray(up.recent_events) ? up.recent_events : [];
+              const pct24 = up.pct_24h != null ? `${up.pct_24h}%` : "—";
+              const pct7d = up.pct_7d != null ? `${up.pct_7d}%` : "—";
+              const pct30d = up.pct_30d != null ? `${up.pct_30d}%` : "—";
               return `<div class="modal-bg" id="uptime-modal-bg">
                 <div class="modal" style="max-width:620px;width:92vw;">
                   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
@@ -3889,7 +3892,7 @@ class DomoLinkBoxPanel extends HTMLElement {
                     <button id="btn-close-uptime-modal">✕ Fermer</button>
                   </div>
                   <div class="sub" style="margin-bottom:12px;font-size:13px;">
-                    Disponibilité — 24h : <strong>${up.uptime_24h_pct ?? 100}%</strong> · 7j : <strong>${up.uptime_7d_pct ?? 100}%</strong> · 30j : <strong>${up.uptime_30d_pct ?? 100}%</strong>
+                    Disponibilité — 24h : <strong>${_escapeHtml(pct24)}</strong> · 7j : <strong>${_escapeHtml(pct7d)}</strong> · 30j : <strong>${_escapeHtml(pct30d)}</strong>
                   </div>
                   ${
                     outs.length === 0
@@ -3899,12 +3902,21 @@ class DomoLinkBoxPanel extends HTMLElement {
                             .slice()
                             .reverse()
                             .slice(0, 40)
-                            .map(
-                              (o) => `<div style="padding:8px 10px;border-radius:8px;border:1px solid var(--dl-border);font-size:12px;display:flex;justify-content:space-between;gap:10px;">
-                                <span>${_escapeHtml(String(o.start_iso || o.start || "").replace("T", " ").slice(0, 19))}</span>
-                                <strong>${o.duration_s != null ? `${Math.round(o.duration_s)} s` : "En cours"}</strong>
-                              </div>`
-                            )
+                            .map((o) => {
+                              const evType = String(o.event_type || "").toLowerCase();
+                              const evLabel =
+                                evType === "down"
+                                  ? "🔴 Coupure WAN"
+                                  : evType === "up"
+                                    ? "🟢 Connexion rétablie"
+                                    : evType || "Événement WAN";
+                              const durText =
+                                o.duration_s != null ? `${Math.round(o.duration_s)} s` : "";
+                              return `<div style="padding:8px 10px;border-radius:8px;border:1px solid var(--dl-border);font-size:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                                <span>${_escapeHtml(String(o.ts_iso || "").replace("T", " ").slice(0, 19))} — ${_escapeHtml(evLabel)}</span>
+                                <strong>${_escapeHtml(durText)}</strong>
+                              </div>`;
+                            })
                             .join("")}
                         </div>`
                   }
@@ -3962,7 +3974,7 @@ class DomoLinkBoxPanel extends HTMLElement {
         const dev = box.device || {};
         const boxFwUpdate = Boolean(dev.firmware_update_available);
         const repUpd = (box.repeaters || []).filter((r) => r.firmware_update_available).length;
-        const plUpd = (box.tv_players || []).filter((p) => p.firmware_update_available).length;
+        const plUpd = (box.players || []).filter((p) => p.firmware_update_available).length;
         const equipUpdatesCount = repUpd + plUpd;
         const integUpdate = this._integrationUpdate;
         if (equipUpdatesCount > 0 && !boxFwUpdate) {
@@ -3994,13 +4006,12 @@ class DomoLinkBoxPanel extends HTMLElement {
       };
     }
 
-    const btnOpenUptime = sr.getElementById("btn-open-uptime-modal");
-    if (btnOpenUptime) {
-      btnOpenUptime.onclick = () => {
+    sr.querySelectorAll("[data-open-uptime-modal]").forEach((btn) => {
+      btn.onclick = () => {
         this._uptimeModal = true;
         this._render();
       };
-    }
+    });
     const btnCloseUptime = sr.getElementById("btn-close-uptime-modal");
     if (btnCloseUptime) {
       btnCloseUptime.onclick = () => {

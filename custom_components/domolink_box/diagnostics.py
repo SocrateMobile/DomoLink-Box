@@ -37,6 +37,20 @@ def _sanitize_audit_issues(snapshot_dict: dict[str, Any]) -> None:
             issue[field_k] = txt
 
 
+def _sanitize_dyndns_status(snapshot_dict: dict[str, Any]) -> None:
+    """Replace DynDNS hostname keys with anonymized labels so hostnames are not leaked."""
+    device = snapshot_dict.get("device")
+    if not isinstance(device, dict):
+        return
+    ddns = device.get("dyndns_status")
+    if not isinstance(ddns, dict) or not ddns:
+        return
+    device["dyndns_status"] = {
+        f"dyndns_host_{idx}": val
+        for idx, (_, val) in enumerate(ddns.items(), start=1)
+    }
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
@@ -46,6 +60,7 @@ async def async_get_config_entry_diagnostics(
     if isinstance(coord, DomoLinkBoxCoordinator) and coord.data is not None:
         snapshot_dict = coord.data.to_admin_dict()
         _sanitize_audit_issues(snapshot_dict)
+        _sanitize_dyndns_status(snapshot_dict)
 
     payload = {
         "entry_data": dict(entry.data),

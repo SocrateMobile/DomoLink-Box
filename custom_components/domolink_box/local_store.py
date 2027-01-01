@@ -51,6 +51,7 @@ class DomoLinkBoxLocalStore:
             "family_profiles": {},
             "hw_schedules": {},
             "shield_snapshot": {"locked": False, "rule_ids": [], "reason": "", "until": None},
+            "freebox_guest_key_ids": [],
             "host_last_ip": {},
             "alert_settings": {
                 "notify_service": "",
@@ -84,6 +85,15 @@ class DomoLinkBoxLocalStore:
             self.data["unacknowledged_macs"] = [
                 str(m).upper() for m in (loaded.get("unacknowledged_macs") or [])
             ]
+            raw_gk = loaded.get("freebox_guest_key_ids")
+            if isinstance(raw_gk, list):
+                gk_ids: list[int] = []
+                for x in raw_gk:
+                    try:
+                        gk_ids.append(int(x))
+                    except (TypeError, ValueError):
+                        continue
+                self.data["freebox_guest_key_ids"] = sorted(set(gk_ids))
             aliases = loaded.get("aliases")
             if isinstance(aliases, dict):
                 self.data["aliases"] = {
@@ -659,4 +669,29 @@ class DomoLinkBoxLocalStore:
             "reason": str(snapshot.get("reason") or ""),
             "until": snapshot.get("until"),
         }
+        await self.async_save()
+
+    def get_freebox_guest_key_ids(self) -> list[int]:
+        """Return persisted DomoLink-created Freebox guest Wi-Fi key IDs."""
+        raw = self.data.get("freebox_guest_key_ids")
+        if not isinstance(raw, list):
+            return []
+        result: list[int] = []
+        for x in raw:
+            try:
+                result.append(int(x))
+            except (TypeError, ValueError):
+                continue
+        return sorted(set(result))
+
+    async def async_set_freebox_guest_key_ids(self, key_ids: list[int] | set[int]) -> None:
+        """Persist DomoLink-created Freebox guest Wi-Fi key IDs across restarts."""
+        await self.async_load()
+        clean: list[int] = []
+        for x in key_ids or ():
+            try:
+                clean.append(int(x))
+            except (TypeError, ValueError):
+                continue
+        self.data["freebox_guest_key_ids"] = sorted(set(clean))
         await self.async_save()

@@ -120,6 +120,42 @@ class FreeboxDriver(BaseBoxDriver):
         self._last_wifi_enabled: bool | None = None
         self._primary_bssid: str | None = None
         self._domolink_guest_key_ids: set[int] = set()
+        self._persist_guest_key_ids_cb: Any = None
+
+    def attach_guest_key_store(
+        self,
+        initial_ids: list[int] | set[int],
+        persist_cb: Any = None,
+    ) -> None:
+        """Hydrate persisted DomoLink guest Wi-Fi key IDs and register persistence callback."""
+        for raw_id in initial_ids or ():
+            try:
+                self._domolink_guest_key_ids.add(int(raw_id))
+            except (TypeError, ValueError):
+                continue
+        self._persist_guest_key_ids_cb = persist_cb
+
+    @staticmethod
+    def _extract_custom_key_id(res: Any) -> int | None:
+        """Extract custom key ID from Freebox _raw_request envelope or direct result dict."""
+        if not isinstance(res, dict):
+            return None
+        inner = res.get("result") if isinstance(res.get("result"), dict) else res
+        raw_id = inner.get("id")
+        if raw_id is None:
+            return None
+        try:
+            return int(raw_id)
+        except (TypeError, ValueError):
+            return None
+
+    async def _persist_guest_key_ids(self) -> None:
+        """Persist tracked DomoLink guest key IDs if a store callback is attached."""
+        if self._persist_guest_key_ids_cb is not None:
+            try:
+                await self._persist_guest_key_ids_cb(sorted(self._domolink_guest_key_ids))
+            except Exception as err:
+                _LOGGER.debug("Failed to persist Freebox guest key IDs: %s", err)
 
     def _api_url(self, path: str) -> str:
         clean = path.lstrip("/")
@@ -1331,11 +1367,15 @@ class FreeboxDriver(BaseBoxDriver):
             "max_use_count": 0,
             "duration": max(0, int(duration_hours)) * 3600,
         }
-        await self._raw_request(
+        res = await self._raw_request(
             "POST",
             "wifi/custom_key/",
             json_body={"description": "DomoLink Invité", "params": params},
         )
+        kid = self._extract_custom_key_id(res)
+        if kid is not None:
+            self._domolink_guest_key_ids.add(kid)
+            await self._persist_guest_key_ids()
 
     async def async_start_wps(self) -> None:
         """Start a 120s WPS Push-Button pairing window on the Freebox primary BSS."""
@@ -1383,14 +1423,14 @@ class FreeboxDriver(BaseBoxDriver):
                     },
                 },
             )
-            if isinstance(res, dict) and res.get("id") is not None:
-                try:
-                    self._domolink_guest_key_ids.add(int(res["id"]))
-                except (TypeError, ValueError):
-                    pass
+            kid = self._extract_custom_key_id(res)
+            if kid is not None:
+                self._domolink_guest_key_ids.add(kid)
+                await self._persist_guest_key_ids()
         else:
             existing = await self._optional_get("wifi/custom_key/")
             if isinstance(existing, list):
+                changed = False
                 for ck in existing:
                     if not isinstance(ck, dict) or ck.get("id") is None:
                         continue
@@ -1398,10 +1438,17 @@ class FreeboxDriver(BaseBoxDriver):
                         kid = int(ck["id"])
                     except (TypeError, ValueError):
                         continue
-                    desc = str(ck.get("description") or "").strip()
+                    params_obj = ck.get("params") if isinstance(ck.get("params"), dict) else {}
+                    desc = str(
+                        ck.get("description") or params_obj.get("description") or ""
+                    ).strip()
                     if kid in self._domolink_guest_key_ids or desc.startswith("DomoLink"):
                         await self._raw_request("DELETE", f"wifi/custom_key/{kid}")
-                        self._domolink_guest_key_ids.discard(kid)
+                        if kid in self._domolink_guest_key_ids:
+                            self._domolink_guest_key_ids.discard(kid)
+                            changed = True
+                if changed:
+                    await self._persist_guest_key_ids()
 
     async def async_reboot(self) -> None:
         """Reboot the Freebox Server."""

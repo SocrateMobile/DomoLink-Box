@@ -485,11 +485,16 @@ class DomoLinkBoxCoordinator(DataUpdateCoordinator[BoxSnapshot]):
         }
 
     async def _hydrate_from_store(self) -> None:
-        """Load persisted speedtest history from local store once."""
+        """Load persisted speedtest history and driver state from local store once."""
         await self.store.async_load()
         if self._store_hydrated:
             return
         self._store_hydrated = True
+        if hasattr(self.driver, "attach_guest_key_store"):
+            self.driver.attach_guest_key_store(
+                self.store.get_freebox_guest_key_ids(),
+                self.store.async_set_freebox_guest_key_ids,
+            )
         valid_fields = {f.name for f in fields(SpeedTestResult)}
         loaded_history: list[SpeedTestResult] = []
         for item in self.store.get_speedtest_history():

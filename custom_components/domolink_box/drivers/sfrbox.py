@@ -804,7 +804,11 @@ class SfrBoxDriver(BaseBoxDriver):
 
         # NB6VAC 5 GHz radio (wlan.getWl5Info)
         if wlan5_root is not None:
-            w5_el = wlan5_root.find("wlan") or wlan5_root.find("wl5") or wlan5_root.find("wl1")
+            w5_el = wlan5_root.find("wlan")
+            if w5_el is None:
+                w5_el = wlan5_root.find("wl5")
+            if w5_el is None:
+                w5_el = wlan5_root.find("wl1")
             if w5_el is not None:
                 w5_en = str(w5_el.attrib.get("active") or w5_el.attrib.get("enable") or "").lower() in ("on", "1", "true", "up")
                 w5_ch = safe_int(w5_el.attrib.get("channel"), 0) or None
@@ -817,7 +821,11 @@ class SfrBoxDriver(BaseBoxDriver):
 
         # NB6VAC Guest Wi-Fi (wlan.getGuestInfo)
         if wlan_guest_root is not None:
-            g_el = wlan_guest_root.find("wlan") or wlan_guest_root.find("guest") or wlan_guest_root.find("wl_guest")
+            g_el = wlan_guest_root.find("wlan")
+            if g_el is None:
+                g_el = wlan_guest_root.find("guest")
+            if g_el is None:
+                g_el = wlan_guest_root.find("wl_guest")
             if g_el is not None:
                 guest_enabled = str(g_el.attrib.get("active") or g_el.attrib.get("enable") or "").lower() in ("on", "1", "true", "up")
                 guest_ssid = str(g_el.attrib.get("ssid") or "").strip() or None
@@ -1226,7 +1234,7 @@ class SfrBoxDriver(BaseBoxDriver):
 
         capabilities = BoxCapabilities(
             supports_wifi_toggle=need_auth,
-            supports_guest_wifi=bool(wifi.guest_ssid is not None or wifi.guest_enabled),
+            supports_guest_wifi=False,
             supports_guest_wifi_qr=bool(wifi.guest_ssid),
             supports_led_toggle=False,
             supports_wps=False,
