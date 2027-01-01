@@ -131,3 +131,80 @@ def test_panel_js_uses_wan_uptime_and_players_and_no_duplicate_uptime_id() -> No
     assert "box.tv_players" not in js
     assert js.count('id="btn-open-uptime-modal"') == 0
     assert 'querySelectorAll("[data-open-uptime-modal]")' in js
+    # Review round 2 checks: event types, 48h ok_samples/total_samples, phone_number, rssi_dbm
+    for ev_code in ("outage_start", "outage_end", "ip_change", "reboot"):
+        assert ev_code in js
+    assert "total_samples" in js and "ok_samples" in js
+    assert "m.phone_number" in js
+    assert 'h.connection_type === "wifi" && h.rssi_dbm !== null' in js
+
+
+def test_freebox_wps_unwraps_result_envelope_and_reads_lcd_led_state() -> None:
+    """Freebox WPS must unwrap res['result'] from wifi/bss/, and LED state must track lcd/config/ + fallback."""
+    posted_wps: list[dict[str, Any]] = []
+
+    class _FakeFreeboxWps(FreeboxDriver):
+        async def _raw_request(self, method: str, path: str, *, json_body: Any = None, **kwargs: Any) -> dict[str, Any]:
+            if method == "GET" and path == "wifi/bss/":
+                return {
+                    "success": True,
+                    "result": [
+                        {"id": "aa:bb:cc:dd:ee:01", "config": {"enabled": True}, "status": {"state": "active"}}
+                    ],
+                }
+            if method == "POST" and path == "wifi/wps/start/":
+                posted_wps.append(dict(json_body or {}))
+                return {"success": True}
+            if method == "PUT" and path == "lcd/config/":
+                return {"success": True}
+            return {"success": True, "result": {}}
+
+    async def _run() -> None:
+        drv = _FakeFreeboxWps(None, host="mafreebox.freebox.fr")  # type: ignore[arg-type]
+        await drv.async_start_wps()
+        assert posted_wps == [{"bssid": "aa:bb:cc:dd:ee:01"}]
+
+        await drv.async_set_led(False)
+        assert drv._last_led_enabled is False
+        await drv.async_set_led(True)
+        assert drv._last_led_enabled is True
+
+    asyncio.run(_run())
+
+
+def test_led_switch_assumed_state_property() -> None:
+    """LED switch exposes assumed_state=True when led_assumed is True or led_enabled is None."""
+    from types import SimpleNamespace
+    from custom_components.domolink_box.models import BoxCapabilities, BoxDeviceInfo, BoxSnapshot, WanStatus, WifiStatus
+    from custom_components.domolink_box.switch import DomoLinkBoxSwitch, SWITCH_DESCRIPTIONS
+
+    led_desc = next(d for d in SWITCH_DESCRIPTIONS if d.key == "led_display")
+
+    def _make_sw(led_enabled: bool | None, led_assumed: bool) -> DomoLinkBoxSwitch:
+        snap = BoxSnapshot(
+            device=BoxDeviceInfo(
+                operator="freebox",
+                model_name="Freebox",
+                firmware_version="4.8",
+                serial_or_uid="fbx1",
+                led_enabled=led_enabled,
+                led_assumed=led_assumed,
+            ),
+            capabilities=BoxCapabilities(supports_led_toggle=True),
+            wan=WanStatus(connected=True),
+            wifi=WifiStatus(enabled=True),
+        )
+        coord = SimpleNamespace(data=snap, unique_box_id="fbx1", device_info={})
+        return DomoLinkBoxSwitch(coord, led_desc)  # type: ignore[arg-type]
+
+    sw_known = _make_sw(True, False)
+    assert sw_known.is_on is True
+    assert sw_known.assumed_state is False
+
+    sw_assumed = _make_sw(False, True)
+    assert sw_assumed.is_on is False
+    assert sw_assumed.assumed_state is True
+
+    sw_unknown = _make_sw(None, False)
+    assert sw_unknown.is_on is None
+    assert sw_unknown.assumed_state is True

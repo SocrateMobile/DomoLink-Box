@@ -374,6 +374,7 @@ class LiveboxDriver(BaseBoxDriver):
             self._optional_ws("RemoteAccess", "get"),
             self._optional_ws("DynDNS", "getHosts"),
             self._optional_ws("NeMo.Intf.data", "getMIBs", {"mibs": "base"}),
+            self._optional_ws("NMC.LED", "get"),
         ]
         if need_topology:
             coros.append(
@@ -399,9 +400,10 @@ class LiveboxDriver(BaseBoxDriver):
             remote_res,
             dyndns_res,
             data_mibs_res,
-        ) = results[:17]
-        if need_topology and len(results) > 17 and results[17]:
-            self._cached_topology = results[17]
+            led_res,
+        ) = results[:18]
+        if need_topology and len(results) > 18 and results[18]:
+            self._cached_topology = results[18]
             self._last_topology_ts = now
 
         dev_st = dev_res.get("status") if isinstance(dev_res.get("status"), dict) else {}
@@ -491,6 +493,32 @@ class LiveboxDriver(BaseBoxDriver):
                 elif isinstance(item, bool):
                     dyndns_status[str(k)] = item
 
+        led_enabled: bool | None = None
+        led_assumed = False
+        led_obj = (
+            led_res.get("status")
+            if isinstance(led_res, dict) and isinstance(led_res.get("status"), dict)
+            else (
+                led_res.get("data")
+                if isinstance(led_res, dict) and isinstance(led_res.get("data"), dict)
+                else (led_res if isinstance(led_res, dict) else {})
+            )
+        )
+        if "State" in led_obj and led_obj.get("State") is not None:
+            led_enabled = str(led_obj["State"]).strip().lower() not in ("off", "0", "false", "disabled")
+            self._last_led_enabled = led_enabled
+        elif "Enable" in led_obj and led_obj.get("Enable") is not None:
+            led_enabled = bool(led_obj["Enable"])
+            self._last_led_enabled = led_enabled
+        elif "state" in led_obj and led_obj.get("state") is not None:
+            led_enabled = str(led_obj["state"]).strip().lower() not in ("off", "0", "false", "disabled")
+            self._last_led_enabled = led_enabled
+        elif getattr(self, "_last_led_enabled", None) is not None:
+            led_enabled = self._last_led_enabled
+            led_assumed = True
+        else:
+            led_assumed = True
+
         device = BoxDeviceInfo(
             operator=OP_LIVEBOX,
             model_name=str(
@@ -501,6 +529,8 @@ class LiveboxDriver(BaseBoxDriver):
             firmware_version=str(dev_st.get("SoftwareVersion") or ""),
             serial_or_uid=str(dev_st.get("SerialNumber") or "livebox"),
             uptime_seconds=safe_int(dev_st.get("UpTime")),
+            led_enabled=led_enabled,
+            led_assumed=led_assumed,
             last_reboot_reason=last_reboot_reason,
             remote_access_enabled=remote_access_enabled,
             dyndns_status=dyndns_status,
@@ -1125,6 +1155,7 @@ class LiveboxDriver(BaseBoxDriver):
                 "set",
                 {"Enable": bool(enabled)},
             )
+        self._last_led_enabled = bool(enabled)
 
     async def async_set_guest_wifi_password(
         self, password: str, duration_hours: int = 0

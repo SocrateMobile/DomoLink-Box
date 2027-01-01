@@ -241,7 +241,7 @@ class UniFiDriver(BaseBoxDriver):
         if not self._use_api_key and not self._cookies:
             await self.async_authenticate()
 
-        health_list, devices_list, clients_list, wlans_list, nat_list, users_list = (
+        health_list, devices_list, clients_list, wlans_list, nat_list, users_list, mgmt_list = (
             await asyncio.gather(
                 self._api_request("GET", "stat/health"),
                 self._optional_get("stat/device"),
@@ -249,6 +249,7 @@ class UniFiDriver(BaseBoxDriver):
                 self._optional_get("rest/wlanconf"),
                 self._optional_get("rest/portforward"),
                 self._optional_get("rest/user"),
+                self._optional_get("rest/setting/mgmt"),
             )
         )
 
@@ -301,6 +302,24 @@ class UniFiDriver(BaseBoxDriver):
         sys_stats = gw_dev.get("system-stats") if isinstance(gw_dev.get("system-stats"), dict) else {}
         fan_rpm = safe_int(gw_dev.get("fan_level"), 0) or None
 
+        led_enabled: bool | None = None
+        led_assumed = False
+        for item in mgmt_list or []:
+            if isinstance(item, dict) and item.get("led_enabled") is not None:
+                led_enabled = bool(item["led_enabled"])
+                self._last_led_enabled = led_enabled
+                break
+        if led_enabled is None:
+            led_ovr = str(gw_dev.get("led_override") or "").strip().lower()
+            if led_ovr in ("on", "off"):
+                led_enabled = led_ovr == "on"
+                self._last_led_enabled = led_enabled
+            elif getattr(self, "_last_led_enabled", None) is not None:
+                led_enabled = self._last_led_enabled
+                led_assumed = True
+            else:
+                led_assumed = True
+
         device = BoxDeviceInfo(
             operator=self.operator,
             model_name=gw_model,
@@ -309,6 +328,8 @@ class UniFiDriver(BaseBoxDriver):
             uptime_seconds=gw_uptime,
             cpu_temp_c=cpu_temp,
             fan_rpm=fan_rpm,
+            led_enabled=led_enabled,
+            led_assumed=led_assumed,
             lan_ip=str(gw_dev.get("ip") or self.host),
             firmware_update_available=gw_upgradable,
             latest_firmware_version=gw_upgrade_to if gw_upgradable else None,
@@ -627,6 +648,7 @@ class UniFiDriver(BaseBoxDriver):
     async def async_set_led(self, enabled: bool) -> None:
         """Toggle site-wide UniFi device LEDs."""
         await self._api_request("PUT", "rest/setting/mgmt", json_body={"led_enabled": bool(enabled)})
+        self._last_led_enabled = bool(enabled)
 
     async def async_reboot(self) -> None:
         """Reboot the primary UniFi gateway."""

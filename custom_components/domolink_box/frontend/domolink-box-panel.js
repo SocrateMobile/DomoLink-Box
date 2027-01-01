@@ -593,8 +593,12 @@ function _renderUptimeBar48h(wanUptime, wanConnected) {
           const p = Number(seg.uptime_pct);
           status = p >= 99 ? "up" : (p > 0 ? "warn" : "down");
           tipExtra = ` (${p.toFixed(1)}%)`;
+        } else if (Number(seg.total_samples) > 0) {
+          const p = (Number(seg.ok_samples || 0) / Number(seg.total_samples)) * 100;
+          status = p >= 99 ? "up" : (p > 0 ? "warn" : "down");
+          tipExtra = ` (${p.toFixed(1)}%)`;
         }
-        if (seg.ts_iso) tipExtra += ` • ${_formatLastSeen(seg.ts_iso)}`;
+        if (seg.ts_iso || seg.hour_iso) tipExtra += ` • ${_formatLastSeen(seg.ts_iso || seg.hour_iso)}`;
         if (seg.label) tipExtra += ` • ${seg.label}`;
       }
       const color =
@@ -2176,8 +2180,8 @@ class DomoLinkBoxPanel extends HTMLElement {
 
       // 4 badges supplémentaires : Qualité Wi-Fi globale, Santé Box, Sécurité LAN (+ Jitter/Perte dans Speedtest)
       const wifiSignals = hosts
-        .filter((h) => h.active && h.connection_type === "wifi" && h.wifi_signal_dbm !== null && h.wifi_signal_dbm !== undefined)
-        .map((h) => Number(h.wifi_signal_dbm))
+        .filter((h) => h.active && h.connection_type === "wifi" && h.rssi_dbm !== null && h.rssi_dbm !== undefined)
+        .map((h) => Number(h.rssi_dbm))
         .filter((v) => !Number.isNaN(v));
       const avgRssi = wifiSignals.length > 0
         ? Math.round(wifiSignals.reduce((a, b) => a + b, 0) / wifiSignals.length)
@@ -2922,7 +2926,7 @@ class DomoLinkBoxPanel extends HTMLElement {
                   : smsMessages
                       .map((m) => {
                         const smsId = m.id ?? m.index ?? "";
-                        const phone = m.number ?? m.phone ?? "—";
+                        const phone = m.phone_number ?? m.number ?? m.phone ?? "—";
                         const body = m.content ?? m.body ?? m.text ?? "";
                         const date = m.timestamp_iso ?? m.date ?? "—";
                         return `<tr>
@@ -3905,11 +3909,15 @@ class DomoLinkBoxPanel extends HTMLElement {
                             .map((o) => {
                               const evType = String(o.event_type || "").toLowerCase();
                               const evLabel =
-                                evType === "down"
+                                evType === "outage_start" || evType === "down"
                                   ? "🔴 Coupure WAN"
-                                  : evType === "up"
+                                  : evType === "outage_end" || evType === "up"
                                     ? "🟢 Connexion rétablie"
-                                    : evType || "Événement WAN";
+                                    : evType === "ip_change"
+                                      ? "🔄 Changement d'IP WAN"
+                                      : evType === "reboot"
+                                        ? "⚡ Redémarrage box"
+                                        : evType || "Événement WAN";
                               const durText =
                                 o.duration_s != null ? `${Math.round(o.duration_s)} s` : "";
                               return `<div style="padding:8px 10px;border-radius:8px;border:1px solid var(--dl-border);font-size:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;">

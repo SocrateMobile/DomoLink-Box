@@ -120,6 +120,7 @@ class BoxDeviceInfo:
     cpu_temp_c: float | None = None
     fan_rpm: int | None = None
     led_enabled: bool | None = None
+    led_assumed: bool = False
     last_reboot_reason: str | None = None
     remote_access_enabled: bool | None = None
     dyndns_status: dict[str, bool] = field(default_factory=dict)

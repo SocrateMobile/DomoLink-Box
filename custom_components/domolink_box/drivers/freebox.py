@@ -118,6 +118,7 @@ class FreeboxDriver(BaseBoxDriver):
         # Limit concurrent requests so Freebox Pop/Mini embedded HTTP server never drops sockets
         self._req_sem = asyncio.Semaphore(4)
         self._last_wifi_enabled: bool | None = None
+        self._last_led_enabled: bool | None = None
         self._primary_bssid: str | None = None
         self._domolink_guest_key_ids: set[int] = set()
         self._persist_guest_key_ids_cb: Any = None
@@ -506,6 +507,7 @@ class FreeboxDriver(BaseBoxDriver):
             vms_raw,
             raid_raw,
             wifi_neighbors_raw,
+            lcd_cfg,
         ) = await asyncio.gather(
             self._raw_request("GET", "connection/"),
             self._raw_request("GET", "system/"),
@@ -536,6 +538,7 @@ class FreeboxDriver(BaseBoxDriver):
             self._optional_get("vm/"),
             self._optional_get("storage/raid/"),
             self._optional_get("wifi/ap/0/neighbors/"),
+            self._optional_get("lcd/config/"),
         )
 
         conn = conn_resp.get("result") or {}
@@ -581,6 +584,17 @@ class FreeboxDriver(BaseBoxDriver):
                 label = str(ddns_obj.get("hostname") or prov_name).strip() or prov_name
                 dyndns_status[label] = st in ("ok", "updated", "connected", "up", "active", "good")
 
+        led_enabled: bool | None = None
+        led_assumed = False
+        if isinstance(lcd_cfg, dict) and lcd_cfg.get("brightness") is not None:
+            led_enabled = safe_int(lcd_cfg.get("brightness"), 0) > 0
+            self._last_led_enabled = led_enabled
+        elif getattr(self, "_last_led_enabled", None) is not None:
+            led_enabled = self._last_led_enabled
+            led_assumed = True
+        else:
+            led_assumed = True
+
         device = BoxDeviceInfo(
             operator=OP_FREEBOX,
             model_name=str(
@@ -593,6 +607,8 @@ class FreeboxDriver(BaseBoxDriver):
             uptime_seconds=safe_int(sys_info.get("uptime_val")),
             cpu_temp_c=cpu_temp,
             fan_rpm=fan_rpm,
+            led_enabled=led_enabled,
+            led_assumed=led_assumed,
             last_reboot_reason=reboot_reason,
             remote_access_enabled=remote_access_enabled,
             dyndns_status=dyndns_status,
@@ -1353,6 +1369,7 @@ class FreeboxDriver(BaseBoxDriver):
             "lcd/config/",
             json_body={"brightness": 100 if enabled else 0},
         )
+        self._last_led_enabled = bool(enabled)
 
     async def async_set_guest_wifi_password(
         self, password: str, duration_hours: int = 0
@@ -1381,7 +1398,12 @@ class FreeboxDriver(BaseBoxDriver):
         """Start a 120s WPS Push-Button pairing window on the Freebox primary BSS."""
         bssid = self._primary_bssid
         if not bssid:
-            wifi_bss = await self._raw_request("GET", "wifi/bss/")
+            wifi_bss_resp = await self._raw_request("GET", "wifi/bss/")
+            wifi_bss = (
+                wifi_bss_resp.get("result")
+                if isinstance(wifi_bss_resp, dict)
+                else wifi_bss_resp
+            )
             if isinstance(wifi_bss, list):
                 for bss in wifi_bss:
                     if not isinstance(bss, dict):

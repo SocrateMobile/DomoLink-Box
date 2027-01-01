@@ -27,7 +27,7 @@ class DomoLinkBoxSwitchDescription(SwitchEntityDescription):
     """Describe a DomoLink Box switch."""
 
     exists_fn: Callable[[BoxSnapshot], bool]
-    is_on_fn: Callable[[BoxSnapshot], bool]
+    is_on_fn: Callable[[BoxSnapshot], bool | None]
     set_fn: Callable[[BaseBoxDriver, bool], Awaitable[None]]
 
 
@@ -56,7 +56,7 @@ SWITCH_DESCRIPTIONS: tuple[DomoLinkBoxSwitchDescription, ...] = (
         icon="mdi:led-on",
         entity_category=EntityCategory.CONFIG,
         exists_fn=lambda s: s.capabilities.supports_led_toggle,
-        is_on_fn=lambda s: bool(s.device.led_enabled),
+        is_on_fn=lambda s: s.device.led_enabled,
         set_fn=lambda d, state: d.async_set_led(enabled=state),
     ),
     DomoLinkBoxSwitchDescription(
@@ -86,6 +86,15 @@ class DomoLinkBoxSwitch(CoordinatorEntity[DomoLinkBoxCoordinator], SwitchEntity)
         self.entity_description = description
         self._attr_unique_id = f"{coordinator.unique_box_id}_{description.key}"
         self._attr_device_info = coordinator.device_info
+
+    @property
+    def assumed_state(self) -> bool:
+        if self.entity_description.key != "led_display":
+            return False
+        snap = self.coordinator.data
+        if snap is None:
+            return True
+        return bool(snap.device.led_assumed or snap.device.led_enabled is None)
 
     @property
     def is_on(self) -> bool | None:
@@ -145,6 +154,15 @@ class DomoLinkBoxHostWanSwitch(
         self._attr_name = f"Accès Internet {host.hostname or host.mac}"
         self._attr_icon = "mdi:web-check"
         self._attr_device_info = coordinator.device_info
+
+    @property
+    def assumed_state(self) -> bool:
+        if self.entity_description.key != "led_display":
+            return False
+        snap = self.coordinator.data
+        if snap is None:
+            return True
+        return bool(snap.device.led_assumed or snap.device.led_enabled is None)
 
     @property
     def is_on(self) -> bool | None:
@@ -207,6 +225,15 @@ class DomoLinkBoxNatRuleSwitch(
         self._attr_name = f"NAT : {label}"
         self._attr_icon = "mdi:router-network"
         self._attr_device_info = coordinator.device_info
+
+    @property
+    def assumed_state(self) -> bool:
+        if self.entity_description.key != "led_display":
+            return False
+        snap = self.coordinator.data
+        if snap is None:
+            return True
+        return bool(snap.device.led_assumed or snap.device.led_enabled is None)
 
     @property
     def is_on(self) -> bool | None:
