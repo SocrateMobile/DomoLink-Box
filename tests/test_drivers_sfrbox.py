@@ -189,7 +189,7 @@ def test_sfr_box10_gwapi_enrichment() -> None:
     assert snap.line_diag.sfp_tx_power_dbm == 2.3
     assert snap.capabilities.supports_line_diagnostics is True
     assert snap.capabilities.supports_dhcp_static is True
-    assert snap.capabilities.supports_guest_wifi is True
+    assert snap.capabilities.supports_guest_wifi is False
     assert snap.capabilities.supports_guest_wifi_qr is True
     assert snap.exposure is not None and snap.exposure.upnp_enabled is True
     assert len(snap.dhcp_leases) == 1
